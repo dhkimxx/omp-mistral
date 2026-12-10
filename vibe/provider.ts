@@ -243,7 +243,7 @@ export class VibeProvider {
     return this.#bridge;
   }
 
-  #host(ephemeral: boolean): VibeHost {
+  #host(ephemeral: boolean, sessionId?: string): VibeHost {
     return new VibeHost({
       launch: this.#options.launch ?? (() => this.#launch()),
       bridge: () => this.#bridgeFor(),
@@ -253,6 +253,7 @@ export class VibeProvider {
       beforePrompt: () => checkBudget(this.#options.budget),
       mapError: withResetHint,
       ephemeral,
+      ...(sessionId === undefined ? {} : { sessionId }),
     });
   }
 
@@ -266,7 +267,7 @@ export class VibeProvider {
       const existing = state.get(key);
       if (existing instanceof VibeHost && !existing.closed) host = existing;
       else {
-        host = this.#host(false);
+        host = this.#host(false, sessionId);
         state.set(key, host);
       }
     } else {
