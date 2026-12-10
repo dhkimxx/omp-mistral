@@ -7,6 +7,7 @@
  * auth_mechanism.json says which one to use, and a ~/.vibe/.env is linked, not copied.
  */
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -101,14 +102,68 @@ async function writeIfChanged(file: string, content: string): Promise<void> {
   } catch {
     // Missing: write it.
   }
-  const temp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(temp, content, { mode: 0o600 });
-  await fs.rename(temp, file);
+  // One temp file per write: several vibe-acp launches in one omp process (parallel subagents) write at once.
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp, content, { mode: 0o600 });
+    await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * Top-level `key = value` settings (before the first table) with each value's whitespace outside
+ * strings and an array's trailing comma removed, so Vibe's own rewrite of the file (one array item
+ * per line) reads the same as the managed text. Comments are dropped.
+ */
+export function topLevelSettings(text: string): Map<string, string> {
+  const settings = new Map<string, string>();
+  let key: string | undefined;
+  let value = "";
+  let depth = 0;
+  for (const raw of text.split("\n")) {
+    let rest = raw;
+    if (key === undefined) {
+      const line = raw.trim();
+      if (line === "" || line.startsWith("#")) continue;
+      if (line.startsWith("[")) break;
+      const eq = line.indexOf("=");
+      if (eq <= 0) continue;
+      key = line.slice(0, eq).trim();
+      rest = line.slice(eq + 1);
+      value = "";
+      depth = 0;
+    }
+    let quoted = false;
+    for (let i = 0; i < rest.length; i++) {
+      const char = rest[i]!;
+      if (quoted) {
+        value += char;
+        if (char === "\\") value += rest[++i] ?? "";
+        else if (char === "\"") quoted = false;
+        continue;
+      }
+      if (char === "#") break;
+      if (/\s/.test(char)) continue;
+      if (char === "\"") quoted = true;
+      else if (char === "[") depth++;
+      else if (char === "]") depth--;
+      value += char;
+    }
+    if (depth <= 0) {
+      settings.set(key, value.replace(/,\]/g, "]"));
+      key = undefined;
+    }
+  }
+  return settings;
 }
 
 /**
  * Write the managed settings when any is missing or changed. Vibe adds its own lines (the
- * session's model and per-model thinking level); those are kept while the managed ones hold.
+ * session's model and per-model thinking level) and rewrites the file in its own layout; both are
+ * kept while the managed settings hold.
  */
 async function ensureManagedConfig(file: string): Promise<void> {
   let current = "";
@@ -117,9 +172,9 @@ async function ensureManagedConfig(file: string): Promise<void> {
   } catch {
     // Missing: write it.
   }
-  const lines = new Set(current.split("\n").map(line => line.trim()));
-  const managed = MANAGED_CONFIG.split("\n").filter(line => line && !line.startsWith("#"));
-  if (managed.every(line => lines.has(line))) return;
+  const settings = topLevelSettings(current);
+  const managed = topLevelSettings(MANAGED_CONFIG);
+  if ([...managed].every(([key, value]) => settings.get(key) === value)) return;
   await writeIfChanged(file, MANAGED_CONFIG);
 }
 

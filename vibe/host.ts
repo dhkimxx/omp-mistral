@@ -50,6 +50,8 @@ export interface VibeHostOptions {
   idleMs?: number;
   /** A throwaway host for a request without session state: closes once it is idle. */
   ephemeral?: boolean;
+  /** The omp session this host serves. `releaseSession` for any other session leaves the host running. */
+  sessionId?: string;
   /** Runs before a new prompt (not before a tool result is delivered); throw to refuse the step. */
   beforePrompt?(): Promise<void>;
   /** Rewrites an error before omp classifies it; {@link vibeError} runs after it. */
@@ -160,7 +162,14 @@ export class VibeHost {
     this.#stopProcess();
   }
 
-  releaseSession(): void {
+  /**
+   * omp releases one routing session after its final request, and it asks every provider state of the
+   * conversation to do so: after each side turn (a subagent's completion probe, /btw, …) it calls this on
+   * the main session's host too, with the side session's id. Only the host's own session closes it;
+   * closing on any id would end the main turn mid-step ("Mistral Vibe turn is gone").
+   */
+  releaseSession(sessionId?: string): void {
+    if (sessionId !== undefined && sessionId !== this.#options.sessionId) return;
     this.close();
   }
 

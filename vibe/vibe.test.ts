@@ -468,3 +468,57 @@ test("the managed Vibe home keeps Vibe's own additions, restores missing setting
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("a side turn's release leaves the main session's turn running; only its own session closes the host", async () => {
+  const { promise: started, resolve: start } = Promise.withResolvers<void>();
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  const { run, state } = harness([
+    async ({ sessionId, agent: a }) => {
+      start();
+      await released;
+      a.update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done" } });
+      return { stopReason: "end_turn" };
+    },
+  ]);
+  const pending = run([user("long task")]);
+  await started;
+  // What omp does after every side turn (a subagent's completion probe, /btw): release the side session on every state.
+  for (const host of state.values()) host.releaseSession("session-1:side:7");
+  release();
+  const message = await pending;
+  assert.equal(message.stopReason, "stop", message.errorMessage);
+  assert.deepEqual(message.content, [{ type: "text", text: "Done" }]);
+  const [host] = [...state.values()];
+  assert.equal(host.closed, false);
+  host.releaseSession("session-1");
+  assert.equal(host.closed, true);
+});
+
+test("Vibe's own layout of the managed settings is kept, and parallel launches never collide on the config file", async () => {
+  const { prepareLaunch, MANAGED_CONFIG, topLevelSettings } = await import("./setup.ts");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-mistral-vibe-"));
+  const env = { OMP_MISTRAL_VIBE_DIR: path.join(root, "state"), VIBE_HOME: path.join(root, "no-user-vibe"), PATH: "/usr/bin" };
+  const file = path.join(root, "state", "home", "config.toml");
+  const launchAll = (count: number) => Promise.all(Array.from({ length: count }, () => prepareLaunch("/bin/vibe-acp", env)));
+  try {
+    // Parallel subagents in one omp process: each launch writes through its own temp file.
+    await launchAll(8);
+    assert.equal(await fs.readFile(file, "utf8"), MANAGED_CONFIG);
+    assert.deepEqual((await fs.readdir(path.dirname(file))).filter(name => name.endsWith(".tmp")), []);
+    // What Vibe writes back: one array item per line, plus its own model lines. Not a change.
+    const vibeLayout = 'default_approval_policy = "ask"\nenabled_tools = [\n    "omp_*",\n]\nenable_connectors = false\nenable_subagents = false\nenable_background_processes = false\nactive_model = "deepseek-v4-1-flash-1017"\n\n[[models]]\nthinking = "none"\nalias = "deepseek-v4-1-flash-1017"\n';
+    await fs.writeFile(file, vibeLayout);
+    await launchAll(4);
+    assert.equal(await fs.readFile(file, "utf8"), vibeLayout);
+    // A managed setting that really changed, in the same layout, is still restored.
+    await fs.writeFile(file, vibeLayout.replace('"omp_*",', '"omp_*",\n    "bash",'));
+    await launchAll(1);
+    assert.equal(await fs.readFile(file, "utf8"), MANAGED_CONFIG);
+    assert.deepEqual(
+      topLevelSettings('a = [ "x # y" , ] # note\nb = "two words"\n[table]\nc = 1\n'),
+      new Map([["a", '["x # y"]'], ["b", '"two words"']]),
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
