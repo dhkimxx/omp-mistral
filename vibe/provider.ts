@@ -5,19 +5,19 @@
  * allowance is (nearly) spent, so omp's fallback chain moves to `mistral/*` API
  * models and returns after the monthly reset.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { type AssistantMessageEventStream, type Context, createAssistantMessageEventStream, type Model, type SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import { ProviderHttpError } from "@oh-my-pi/pi-ai/error";
 import type { ProviderConfigInput } from "@oh-my-pi/pi-coding-agent";
 import { AcpRequestError } from "./acp.ts";
 import { VIBE_API, VibeHost, type VibeHostOptions, type VibeLaunch } from "./host.ts";
 import { McpBridge } from "./mcp-bridge.ts";
-import { findVibeAcp, installDisabled, installVibe, prepareLaunch, type SetupNotifier } from "./setup.ts";
+import { findVibeAcp, installDisabled, installVibe, prepareLaunch, type SetupNotifier, stateDir, userVibeHome } from "./setup.ts";
 
 export const VIBE_PROVIDER = "mistral-vibe";
 const SESSION_KEY = `${VIBE_PROVIDER}:`;
-/** Vibe reports this as the session's context size: its auto-compaction threshold. */
-const CONTEXT_WINDOW = 400_000;
-const MAX_TOKENS = 32_768;
+const DEFAULT_MAX_TOKENS = 32_768;
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 interface VibeModel {
@@ -28,40 +28,103 @@ interface VibeModel {
   /** Vibe's value for reasoning off, when the model has one. */
   off?: string;
   image: boolean;
+  /** The model's own context window, as the `mistral/*` API rows of the same model report it. */
+  contextWindow: number;
+  maxTokens: number;
 }
 
-/** The models vibe-acp offers on a Vibe plan (its `model` session option). */
+/** The models vibe-acp offers on a Vibe plan (its `model` session option); used until Vibe's own catalog has been read. */
 export const VIBE_MODELS: readonly VibeModel[] = [
-  { id: "mistral-large-4-0", name: "Mistral Large 4 (Vibe)", thinking: ["low", "medium", "high"], image: true },
-  { id: "zai-glm-5-3", name: "GLM 5.3 (Vibe)", thinking: ["low", "high", "max"], image: false },
-  { id: "zai-glm-5-3-flash", name: "GLM 5.3 Flash (Vibe)", thinking: ["low", "high", "max"], image: true },
-  { id: "deepseek-v4-1-flash-1017", name: "DeepSeek V4.1 Flash (Vibe)", thinking: ["low", "high", "max"], off: "none", image: true },
+  { id: "mistral-large-4-0", name: "Mistral Large 4 (Vibe)", thinking: ["low", "medium", "high"], image: true, contextWindow: 1_048_576, maxTokens: 262_144 },
+  { id: "zai-glm-5-3", name: "GLM 5.3 (Vibe)", thinking: ["low", "high", "max"], image: false, contextWindow: 1_048_576, maxTokens: 131_072 },
+  { id: "zai-glm-5-3-flash", name: "GLM 5.3 Flash (Vibe)", thinking: ["low", "high", "max"], image: true, contextWindow: 1_048_576, maxTokens: 131_072 },
+  { id: "deepseek-v4-1-flash-1017", name: "DeepSeek V4.1 Flash (Vibe)", thinking: ["low", "high", "max"], off: "none", image: true, contextWindow: 1_048_576, maxTokens: 128_000 },
 ];
+
+/** The roster `modelInputs` last registered; `vibeThinking` resolves levels against it. */
+let roster: readonly VibeModel[] = VIBE_MODELS;
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/**
+ * The models in the freshest `model_catalog_cache.json` Vibe wrote, in the plugin's Vibe home or the
+ * user's. Vibe caches the roster of the signed-in account's plan, with each model's context window,
+ * reasoning levels and vision support, so reading it keeps the list and its numbers equal to what
+ * Vibe itself offers. Undefined when no usable catalog exists.
+ */
+export function readVibeCatalog(env: NodeJS.ProcessEnv = process.env): VibeModel[] | undefined {
+  let freshest: { at: number; models: unknown[] } | undefined;
+  for (const home of [path.join(stateDir(env), "home"), userVibeHome(env)]) {
+    let cache: Record<string, unknown>;
+    try {
+      cache = record(JSON.parse(fs.readFileSync(path.join(home, "model_catalog_cache.json"), "utf8")));
+    } catch {
+      continue;
+    }
+    for (const entry of Object.values(cache)) {
+      const { stored_at_timestamp: at, payload } = record(entry);
+      const models = record(payload).models;
+      if (typeof at === "number" && Array.isArray(models) && (!freshest || at > freshest.at)) freshest = { at, models };
+    }
+  }
+  if (!freshest) return undefined;
+  const rows = freshest.models.map(record).filter(row => typeof row.id === "string" && row.id);
+  // An id outranks an alias: a plan-specific variant that aliases another listed model's id is that model.
+  const ids = new Set(rows.map(row => row.id as string));
+  const models: VibeModel[] = [];
+  for (const row of rows) {
+    const id = row.id as string;
+    const aliases = Array.isArray(row.aliases) ? row.aliases : [];
+    if (aliases.some(alias => alias !== id && ids.has(alias as string))) continue;
+    const capabilities = record(row.capabilities);
+    const window = row.max_context_length;
+    if (capabilities.completion_chat !== true || capabilities.function_calling !== true) continue;
+    if (typeof window !== "number" || !Number.isFinite(window) || window <= 0) continue;
+    const levels = Array.isArray(record(row.parameters).reasoning) ? record(row.parameters).reasoning as unknown[] : [];
+    const known = VIBE_MODELS.find(model => model.id === id);
+    const label = typeof row.label === "string" && row.label.trim() ? row.label.trim().replace(/\s*\(Mistral Hosted\)$/i, "") : id;
+    const off = levels.includes("none") ? "none" : undefined;
+    models.push({
+      id,
+      name: `${label} (Vibe)`,
+      thinking: levels.filter((level): level is string => typeof level === "string" && level !== "none"),
+      ...(off ? { off } : {}),
+      image: capabilities.vision === true,
+      contextWindow: Math.floor(window),
+      maxTokens: known?.maxTokens ?? Math.min(DEFAULT_MAX_TOKENS, Math.floor(window)),
+    });
+  }
+  return models.length ? models : undefined;
+}
 
 type ModelInput = NonNullable<ProviderConfigInput["models"]>[number];
 
-export function modelInputs(): ModelInput[] {
-  return VIBE_MODELS.map(model => ({
+/** The models to register, from Vibe's own catalog when it has been written, else the built-in list. */
+export function modelInputs(env: NodeJS.ProcessEnv = process.env): ModelInput[] {
+  roster = readVibeCatalog(env) ?? VIBE_MODELS;
+  return roster.map(model => ({
     id: model.id,
     name: model.name,
     api: VIBE_API,
-    reasoning: true,
-    thinking: { mode: "effort", efforts: model.thinking } as unknown as NonNullable<ModelInput["thinking"]>,
+    reasoning: model.thinking.length > 0,
+    ...(model.thinking.length > 0 ? { thinking: { mode: "effort", efforts: model.thinking } as unknown as NonNullable<ModelInput["thinking"]> } : {}),
     input: model.image ? ["text", "image"] : ["text"],
     supportsTools: true,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: CONTEXT_WINDOW,
-    maxTokens: MAX_TOKENS,
+    contextWindow: model.contextWindow,
+    maxTokens: model.maxTokens,
   }));
 }
 
 /** The Vibe thinking value nearest to omp's effort; undefined keeps Vibe's default. */
 export function vibeThinking(modelId: string, options: Pick<SimpleStreamOptions, "reasoning" | "disableReasoning"> | undefined): string | undefined {
-  const model = VIBE_MODELS.find(candidate => candidate.id === modelId);
+  const model = roster.find(candidate => candidate.id === modelId);
   if (!model) return undefined;
   if (options?.disableReasoning) return model.off ?? model.thinking[0];
   const wanted = options?.reasoning as string | undefined;
-  if (!wanted) return undefined;
+  if (!wanted || !model.thinking.length) return undefined;
   if (model.thinking.includes(wanted)) return wanted;
   const rank = EFFORT_ORDER.indexOf(wanted as (typeof EFFORT_ORDER)[number]);
   if (rank < 0) return undefined;

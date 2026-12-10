@@ -1,11 +1,14 @@
 import test from "node:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import assert from "node:assert/strict";
 import type { AssistantMessage, Context, Message, Model, SimpleStreamOptions, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { Flag, is } from "@oh-my-pi/pi-ai/error";
 import type { LineTransport } from "./acp.ts";
 import { VIBE_API } from "./host.ts";
 import { McpBridge } from "./mcp-bridge.ts";
-import { checkBudget, VIBE_PROVIDER, VibeProvider, vibeThinking } from "./provider.ts";
+import { checkBudget, modelInputs, VIBE_PROVIDER, VibeProvider, vibeThinking } from "./provider.ts";
 import { ledgerEntry, matchLedger, mcpTools, replayBlocks } from "./transcript.ts";
 
 type Json = Record<string, unknown>;
@@ -333,6 +336,53 @@ test("thinking maps omp efforts to the nearest level the Vibe model offers", () 
   assert.equal(vibeThinking("zai-glm-5-3", { reasoning: "max" as never }), "max");
   assert.equal(vibeThinking("deepseek-v4-1-flash-1017", { disableReasoning: true }), "none");
   assert.equal(vibeThinking("zai-glm-5-3", undefined), undefined);
+});
+
+test("models take their window, reasoning levels and vision from Vibe's own catalog, and fall back to the built-in list", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-mistral-catalog-"));
+  const userHome = path.join(root, "user-vibe");
+  await fs.mkdir(userHome);
+  const env = { OMP_MISTRAL_VIBE_DIR: path.join(root, "state"), VIBE_HOME: userHome };
+  const row = (id: string, extra: Json = {}) => ({
+    id, label: id, aliases: [], max_context_length: 262_144,
+    parameters: { reasoning: ["low", "high"] },
+    capabilities: { completion_chat: true, function_calling: true, vision: true },
+    ...extra,
+  });
+  const catalog = (at: number, models: Json[]) => JSON.stringify({ hash: { stored_at_timestamp: at, payload: { models } } });
+  try {
+    assert.deepEqual(modelInputs(env).map(model => [model.id, model.contextWindow]),
+      [["mistral-large-4-0", 1_048_576], ["zai-glm-5-3", 1_048_576], ["zai-glm-5-3-flash", 1_048_576], ["deepseek-v4-1-flash-1017", 1_048_576]]);
+
+    await fs.writeFile(path.join(userHome, "model_catalog_cache.json"), catalog(1, [row("stale")]));
+    await fs.mkdir(path.join(root, "state", "home"), { recursive: true });
+    await fs.writeFile(path.join(root, "state", "home", "model_catalog_cache.json"), catalog(2, [
+      row("zai-glm-5-3-flash", { label: "GLM 5.3 Flash (Mistral Hosted)", max_context_length: 1_048_576, parameters: { reasoning: ["low", "high", "max"] } }),
+      // A plan variant that aliases another listed model is that model, not a second one.
+      row("zai-glm-5-3-flash-vibe-free", { aliases: ["zai-glm-5-3-flash"] }),
+      row("mistral-medium-latest", { label: "Mistral Medium 3.5", parameters: { reasoning: ["none", "high"] } }),
+      row("text-only", { parameters: { reasoning: [] }, capabilities: { completion_chat: true, function_calling: true, vision: false } }),
+      row("no-tools", { capabilities: { completion_chat: true, function_calling: false, vision: false } }),
+      row("no-window", { max_context_length: null }),
+    ]));
+    const models = modelInputs(env);
+    assert.deepEqual(models.map(model => [model.id, model.name, model.contextWindow, model.reasoning, model.input.join("+")]), [
+      ["zai-glm-5-3-flash", "GLM 5.3 Flash (Vibe)", 1_048_576, true, "text+image"],
+      ["mistral-medium-latest", "Mistral Medium 3.5 (Vibe)", 262_144, true, "text+image"],
+      ["text-only", "text-only (Vibe)", 262_144, false, "text"],
+    ]);
+    assert.equal(models[0].maxTokens, 131_072);
+    assert.equal(models[1].maxTokens, 32_768);
+    assert.equal(vibeThinking("mistral-medium-latest", { disableReasoning: true }), "none");
+    assert.equal(vibeThinking("mistral-medium-latest", { reasoning: "low" as never }), "high");
+    assert.equal(vibeThinking("text-only", { reasoning: "high" as never }), undefined);
+
+    await fs.writeFile(path.join(root, "state", "home", "model_catalog_cache.json"), "not json");
+    assert.deepEqual(modelInputs(env).map(model => model.id), ["stale"]);
+  } finally {
+    modelInputs({ OMP_MISTRAL_VIBE_DIR: path.join(root, "none"), VIBE_HOME: path.join(root, "none") });
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test("tool names become identifiers for Vibe's code mode and map back", () => {

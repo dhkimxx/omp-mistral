@@ -54,6 +54,8 @@ Pick one of these models (`/model`, or `omp --model mistral-vibe/mistral-large-4
 | `mistral-vibe/zai-glm-5-3-flash` | low, high, max | yes |
 | `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, max | yes |
 
+This is the built-in list. Once Vibe has written its model catalog (`model_catalog_cache.json` in its home, the plugin's own or `~/.vibe`), the plugin lists the models of that catalog instead, with the context window, thinking levels and image support Vibe reports for your plan, at the next start. Context windows are the models' own, the same as the `mistral/*` rows of the same models; Vibe still compacts a long session on its own at its threshold (400k tokens for these models).
+
 ### Setup
 
 The plugin does this on its own when omp starts:
@@ -120,7 +122,7 @@ The plugin's Vibe home and markers stay in `~/.omp/mistral-vibe`. Delete that fo
 
 | Budget | Drawn on by | Reported under |
 | --- | --- | --- |
-| `Vibe monthly budget` | Mistral's own clients, including `mistral-vibe/*` models | `mistral-vibe` (`mistral` when that provider is off) |
+| `Vibe monthly budget` | Mistral's own clients, including `mistral-vibe/*` models | `mistral` |
 | `API monthly budget` | every third-party app since 2026-12-01, including omp's `mistral/*` models with either key kind | `mistral` |
 
 Before 2026-12-01 a key from `omp login mistral` drew on the Vibe budget. Since then the billing API counts omp's `mistral/*` traffic against the API budget for both key kinds, which was observed on an Education plan.
@@ -153,16 +155,16 @@ It calls `GET /v1/billing/budget` and `GET /v1/billing/subscription` on `https:/
 
 ## Choosing which budgets `mistral` reports
 
-With the `mistral-vibe` provider on (the default), `mistral` reports only the API budget, the one its traffic draws on, and `mistral-vibe` reports the Vibe budget. omp's usage-aware fallback (`retry.usageAwareFallback`) counts every limit a provider reports, so each provider shows only the budget it bills.
+Both budgets appear in one `Mistral` entry in `omp usage` and `/usage`, also with the `mistral-vibe` provider on; that provider has no usage report of its own. The status bar shows both budgets while either provider is active.
 
-With `OMP_MISTRAL_VIBE=off`, `mistral` reports both. `MISTRAL_USAGE_POOLS` then narrows it to one:
+`MISTRAL_USAGE_POOLS` narrows the report to one budget:
 
 ```sh
 export MISTRAL_USAGE_POOLS=api    # what omp's mistral/* models bill since 2026-12-01
 export MISTRAL_USAGE_POOLS=vibe
 ```
 
-Unset, empty, or unrecognised values report both. The status bar always shows both budgets, filtered by `MISTRAL_USAGE_POOLS`.
+Unset, empty, or unrecognised values report both. omp's usage-aware fallback (`retry.usageAwareFallback`, off by default) counts every limit a provider reports, so with it on, a spent Vibe budget also marks the `mistral` credential as depleted; set `MISTRAL_USAGE_POOLS=api` to keep the fallback to `mistral/*` working. The plugin's own switch from `mistral-vibe/*` to `mistral/*` does not depend on it.
 
 ## Relation to omp itself
 

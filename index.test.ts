@@ -6,7 +6,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import mistralUsage, { createUsageProvider, createVibeUsageProvider, DEFAULT_FALLBACK_CHAINS, statusText, usageProvider, withDefaultFallbackChains } from "./index.js";
+import mistralUsage, { DEFAULT_FALLBACK_CHAINS, statusText, usageProvider, withDefaultFallbackChains } from "./index.js";
 
 const detail = (usage_percentage: number, initial_budget = 100, currency: unknown = "USD", payg_enabled: unknown = false) => ({
   usage_percentage, initial_budget, currency, reset_at: "2026-12-01T00:00:00Z", payg_enabled,
@@ -199,7 +199,7 @@ test("status text counts over-budget use, omits the reset once it has passed, an
   assert.equal(statusText(noPlan!, Date.parse("2026-12-01T00:00:00Z")), "Mistral · Vibe 5%");
 });
 
-const VIBE_ENV = ["OMP_MISTRAL_VIBE", "OMP_MISTRAL_VIBE_AUTO_INSTALL", "OMP_MISTRAL_VIBE_ACP", "OMP_MISTRAL_VIBE_DIR"] as const;
+const VIBE_ENV = ["OMP_MISTRAL_VIBE", "OMP_MISTRAL_VIBE_AUTO_INSTALL", "OMP_MISTRAL_VIBE_ACP", "OMP_MISTRAL_VIBE_DIR", "VIBE_HOME"] as const;
 
 interface Wiring {
   registered: Map<string, Record<string, unknown>>;
@@ -258,6 +258,8 @@ async function wired(
   process.env.OMP_MISTRAL_VIBE_AUTO_INSTALL = "off";
   process.env.OMP_MISTRAL_VIBE_ACP = "/nonexistent/vibe-acp";
   process.env.OMP_MISTRAL_VIBE_DIR = await mkdtemp(join(tmpdir(), "omp-mistral-test-"));
+  // No Vibe catalog of the machine running the tests may shape the registered models.
+  process.env.VIBE_HOME = process.env.OMP_MISTRAL_VIBE_DIR;
   mistralUsage(pi);
   try {
     await run({
@@ -355,7 +357,8 @@ test("with the Vibe provider on, mistral-vibe carries the Vibe models and the st
     assert.equal(vibe.api, "mistral-vibe-acp");
     assert.deepEqual((vibe.models as { id: string }[]).map(model => model.id),
       ["mistral-large-4-0", "zai-glm-5-3", "zai-glm-5-3-flash", "deepseek-v4-1-flash-1017"]);
-    assert.equal((w.registered.get("mistral")?.usage as { cacheVersion: number }).cacheVersion, 2026121001);
+    assert.equal((w.registered.get("mistral")?.usage as { cacheVersion: number }).cacheVersion, 2026121002);
+    assert.equal(vibe.usage, undefined);
     w.setProvider("mistral-vibe");
     w.emit("session_start");
     await w.settled(2);
@@ -364,18 +367,17 @@ test("with the Vibe provider on, mistral-vibe carries the Vibe models and the st
   });
 });
 
-test("with the Vibe provider on, mistral reports the API budget and mistral-vibe the Vibe budget", async () => {
+test("mistral reports the Vibe and the API budget together", async () => {
   const budgets = { vibe_budget: detail(40, 150), api_budget: detail(10, 15) };
   const h = harness(budgets);
   await withPools(undefined, async () => {
-    const api = await createUsageProvider({ hideVibe: true }).fetchUsage(h.params, h.ctx);
-    assert.deepEqual(api?.limits.map(limit => limit.id), ["mistral:api:monthly"]);
-    const vibeParams = { ...h.params, provider: "mistral-vibe", credential: { type: "api_key" as const, apiKey: "placeholder" } };
-    assert.equal(await createVibeUsageProvider(() => undefined).fetchUsage(vibeParams, h.ctx), null);
-    const vibe = await createVibeUsageProvider(() => "mistral-key").fetchUsage(vibeParams, h.ctx);
-    assert.deepEqual(vibe?.limits.map(limit => [limit.id, limit.scope.provider]), [["mistral:vibe:monthly", "mistral-vibe"]]);
-    const last = h.calls.at(-1)?.init.headers as Record<string, string>;
-    assert.equal(last.Authorization, "Bearer mistral-key");
+    const report = await usageProvider.fetchUsage(h.params, h.ctx);
+    assert.deepEqual(report?.limits.map(limit => [limit.id, limit.scope.provider]),
+      [["mistral:vibe:monthly", "mistral"], ["mistral:api:monthly", "mistral"]]);
+  });
+  await withPools("api", async () => {
+    const report = await usageProvider.fetchUsage(h.params, h.ctx);
+    assert.deepEqual(report?.limits.map(limit => limit.id), ["mistral:api:monthly"]);
   });
 });
 

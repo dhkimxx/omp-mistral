@@ -141,44 +141,23 @@ async function fetchReport(provider: string, pools: readonly Pool[], key: string
 }
 
 /**
- * Usage for the `mistral` provider. With the `mistral-vibe` provider registered, the Vibe budget
- * is reported there instead (`hideVibe`), so each provider shows the budget it bills.
+ * Usage for the `mistral` provider: the Vibe and the API budget of the account in one report, also
+ * with the `mistral-vibe` provider registered, which has no usage report of its own. `omp usage` and
+ * `/usage` then show a single Mistral entry for both. `MISTRAL_USAGE_POOLS` narrows it to one budget.
  */
-export function createUsageProvider(options: { hideVibe?: boolean } = {}): UsageProvider {
-  return {
-    id: PROVIDER,
-    cacheVersion: options.hideVibe ? 2026121001 : 2026111901,
-    supports: params => params.provider === PROVIDER && params.credential.type === "api_key" && !!params.credential.apiKey?.trim(),
-    async fetchUsage(params, ctx) {
-      if (params.provider !== PROVIDER || params.credential.type !== "api_key" || !params.credential.apiKey?.trim()) return null;
-      if (!canonical(params.baseUrl) || !canonical(params.credential.apiEndpoint)) {
-        ctx.logger?.warn("Mistral billing skipped for noncanonical API origin");
-        return null;
-      }
-      const pools = selectedPools().filter(name => !options.hideVibe || name !== "vibe");
-      return pools.length ? fetchReport(PROVIDER, pools, params.credential.apiKey, params, ctx) : null;
-    },
-  };
-}
-
-export const usageProvider: UsageProvider = createUsageProvider();
-
-/**
- * Usage for `mistral-vibe`: the Vibe budget, read with the `mistral` provider's key (Vibe's own
- * sign-in is not available to omp). `key` returns undefined until that key is known.
- */
-export function createVibeUsageProvider(key: () => string | undefined): UsageProvider {
-  return {
-    id: VIBE_PROVIDER,
-    cacheVersion: 2026121001,
-    supports: params => params.provider === VIBE_PROVIDER,
-    async fetchUsage(params, ctx) {
-      const apiKey = params.provider === VIBE_PROVIDER ? key() : undefined;
-      if (!apiKey) return null;
-      return fetchReport(VIBE_PROVIDER, ["vibe"], apiKey, { ...params, credential: { type: "api_key", apiKey } }, ctx);
-    },
-  };
-}
+export const usageProvider: UsageProvider = {
+  id: PROVIDER,
+  cacheVersion: 2026121002,
+  supports: params => params.provider === PROVIDER && params.credential.type === "api_key" && !!params.credential.apiKey?.trim(),
+  async fetchUsage(params, ctx) {
+    if (params.provider !== PROVIDER || params.credential.type !== "api_key" || !params.credential.apiKey?.trim()) return null;
+    if (!canonical(params.baseUrl) || !canonical(params.credential.apiEndpoint)) {
+      ctx.logger?.warn("Mistral billing skipped for noncanonical API origin");
+      return null;
+    }
+    return fetchReport(PROVIDER, selectedPools(), params.credential.apiKey, params, ctx);
+  },
+};
 
 /** Plan names the billing API documents, in the words Mistral's pricing page uses. */
 const PLAN_NAMES: Record<string, string> = { FREE: "Free", INDIVIDUAL: "Pro", EDU: "Education", TEAM: "Team" };
@@ -363,7 +342,7 @@ export default function mistralUsage(pi: ExtensionAPI): void {
     reservePct,
   };
 
-  pi.registerProvider(PROVIDER, { usage: vibeOn ? createUsageProvider({ hideVibe: true }) : usageProvider });
+  pi.registerProvider(PROVIDER, { usage: usageProvider });
 
   let vibe: VibeProvider | undefined;
   if (vibeOn) {
@@ -384,7 +363,6 @@ export default function mistralUsage(pi: ExtensionAPI): void {
       api: VIBE_API,
       streamSimple: (model, context, options) => provider.streamSimple(model, context, options),
       models: modelInputs(),
-      usage: createVibeUsageProvider(() => mistralKey),
     });
   }
 
