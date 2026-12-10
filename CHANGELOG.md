@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Rename the plugin and repository from `omp-mistral-usage` to `omp-mistral`. Uninstall `omp-mistral-usage` before installing `omp-mistral`; GitHub redirects the old repository URL.
+- Add the `mistral-vibe` provider: Vibe's models through Mistral's own `vibe-acp`, billed to the Vibe allowance instead of the API allowance that third-party apps draw on since 2026-12-01. omp's tools reach Vibe through a loopback MCP server, and omp runs every call. Vibe's own tools are off, and its settings live in a separate `VIBE_HOME`, so `~/.vibe/config.toml` is never changed.
+- Before each new prompt, compare the Vibe budget with `retry.usageReservePct` and answer with a usage-limit error carrying the reset time, so omp moves to `mistral/*` models and returns after the monthly reset. Vibe's own "out of allowance" error is mapped the same way. The `mistral-vibe/*` → `mistral/*` fallback chains are added as a runtime-only setting, never written to `config.yml` and never over a chain you configured; `OMP_MISTRAL_VIBE_FALLBACK=off` leaves them out.
+- Install Vibe in the background with `uv tool install mistral-vibe` when it is missing and uv is present. `OMP_MISTRAL_VIBE=off` turns the provider off; `OMP_MISTRAL_VIBE_AUTO_INSTALL=off` turns off the install.
+- With the provider on, `mistral` reports only the API budget and `mistral-vibe` reports the Vibe budget. The status bar shows both while either provider is active.
+- Correct the README: since 2026-12-01 omp's `mistral/*` traffic bills the API budget for sign-in keys too.
+- Develop against omp 19.4.9 types.
+
 ## 0.2.0
 
 - Show the plan and budgets in the status bar while a Mistral model is active, for example `Mistral Pro · Vibe 40% · resets 11d`. omp's own `usage` status segment drops Mistral's monthly windows, so the plugin sets a status entry of its own. It needs no configuration, makes no request without a UI, and queries the billing API at most every five minutes.

@@ -1,15 +1,15 @@
 {
-  "name": "omp-mistral-usage",
-  "version": "0.2.0",
-  "description": "Mistral Vibe and API monthly budgets in omp usage",
+  "name": "omp-mistral",
+  "version": "0.3.0",
+  "description": "Mistral for omp: Vibe and API budgets in omp usage, and mistral-vibe models that use the Vibe allowance",
   "type": "module",
   "license": "MIT",
   "author": "dhkimxx",
-  "repository": { "type": "git", "url": "git+https://github.com/dhkimxx/omp-mistral-usage.git" },
-  "homepage": "https://github.com/dhkimxx/omp-mistral-usage#readme",
-  "bugs": { "url": "https://github.com/dhkimxx/omp-mistral-usage/issues" },
+  "repository": { "type": "git", "url": "git+https://github.com/dhkimxx/omp-mistral.git" },
+  "homepage": "https://github.com/dhkimxx/omp-mistral#readme",
+  "bugs": { "url": "https://github.com/dhkimxx/omp-mistral/issues" },
   "keywords": ["omp-plugin", "oh-my-pi", "omp", "mistral", "mistral-vibe", "usage", "quota"],
-  "files": ["index.ts", "README.md", "LICENSE"],
+  "files": ["index.ts", "vibe/acp.ts", "vibe/host.ts", "vibe/mcp-bridge.ts", "vibe/provider.ts", "vibe/setup.ts", "vibe/step-writer.ts", "vibe/transcript.ts", "README.md", "CHANGELOG.md", "LICENSE"],
   "omp": { "extensions": ["./index.ts"] },
   "scripts": {
     "check": "tsc --noEmit",
@@ -17,9 +17,9 @@
     "verify": "npm run check && npm test"
   },
   "devDependencies": {
-    "@oh-my-pi/pi-ai": "19.0.0",
-    "@oh-my-pi/pi-coding-agent": "19.0.0",
-    "@oh-my-pi/pi-tui": "19.0.0",
+    "@oh-my-pi/pi-ai": "19.4.9",
+    "@oh-my-pi/pi-coding-agent": "19.4.9",
+    "@oh-my-pi/pi-tui": "19.4.9",
     "@types/node": "^22.19.0",
     "bun": "1.4.4",
     "typescript": "^5.9.3"

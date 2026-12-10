@@ -2,10 +2,14 @@ import type { UsageFetchContext, UsageFetchParams, UsageLimit, UsageProvider, Us
 import { ProviderHttpError } from "@oh-my-pi/pi-ai/error";
 import { clearInterval, setInterval } from "node:timers";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { VIBE_API } from "./vibe/host.ts";
+import { modelInputs, VIBE_PROVIDER, type VibeBudget, VibeProvider } from "./vibe/provider.ts";
+import { once } from "./vibe/setup.ts";
 
 const ORIGIN = "https://api.mistral.ai";
 const PROVIDER = "mistral";
-/** Vibe first: `omp login mistral` mints a key that bills against the Vibe Code budget. */
+const CLIENT_VERSION = "0.3.0";
+/** Both budgets of the account, Vibe first. Since 2026-12-01 a key used by omp bills the API budget. */
 const POOLS = ["vibe", "api"] as const;
 type Pool = (typeof POOLS)[number];
 type RecordValue = Record<string, unknown>;
@@ -84,7 +88,7 @@ function payAsYouGo(name: Pool, data: RecordValue, subscription: RecordValue | n
   return typeof flag === "boolean" ? flag : undefined;
 }
 
-function pool(name: Pool, value: unknown, accountId: string | undefined, subscription: RecordValue | null): UsageLimit | null {
+function pool(provider: string, name: Pool, value: unknown, accountId: string | undefined, subscription: RecordValue | null): UsageLimit | null {
   if (!isRecord(value)) return null;
   const data = value;
   const percentage = data.usage_percentage;
@@ -105,7 +109,7 @@ function pool(name: Pool, value: unknown, accountId: string | undefined, subscri
   return {
     id: `mistral:${name}:monthly`,
     label: name === "api" ? "API monthly budget" : "Vibe monthly budget",
-    scope: { provider: PROVIDER, ...(accountId ? { accountId } : {}), windowId: "monthly" },
+    scope: { provider, ...(accountId ? { accountId } : {}), windowId: "monthly" },
     window: { id: "monthly", label: "Monthly", ...(resetsAt !== undefined ? { resetsAt } : {}) },
     amount: budget === 0 ? { unit: "unknown" } : currency === "USD" && Number.isFinite(budget * fraction) ? {
       unit: "usd", used: budget * fraction, limit: budget, remaining: Math.max(0, budget - budget * fraction),
@@ -119,21 +123,16 @@ function pool(name: Pool, value: unknown, accountId: string | undefined, subscri
   };
 }
 
-async function fetchUsage(params: UsageFetchParams, ctx: UsageFetchContext): Promise<UsageReport | null> {
-  if (params.provider !== PROVIDER || params.credential.type !== "api_key" || !params.credential.apiKey?.trim()) return null;
-  if (!canonical(params.baseUrl) || !canonical(params.credential.apiEndpoint)) {
-    ctx.logger?.warn("Mistral billing skipped for noncanonical API origin");
-    return null;
-  }
-  const key = params.credential.apiKey;
+/** One billing report for `provider`, holding the named budgets. `key` must belong to api.mistral.ai. */
+async function fetchReport(provider: string, pools: readonly Pool[], key: string, params: UsageFetchParams, ctx: UsageFetchContext): Promise<UsageReport | null> {
   const budget = await getJson("/v1/billing/budget", key, params, ctx, true);
   if (!budget) return null;
   const subscription = await getJson("/v1/billing/subscription", key, params, ctx, false);
-  const limits = selectedPools().map(name => pool(name, budget[`${name}_budget`], params.credential.accountId, subscription)).filter((limit): limit is UsageLimit => limit !== null);
+  const limits = pools.map(name => pool(provider, name, budget[`${name}_budget`], params.credential.accountId, subscription)).filter((limit): limit is UsageLimit => limit !== null);
   if (!limits.length) return null;
   const planType = plainText(subscription?.plan_name, 40);
   return {
-    provider: PROVIDER,
+    provider,
     fetchedAt: Date.now(),
     limits,
     ...(subscription?.enterprise === true ? { notes: ["Enterprise subscription"] } : {}),
@@ -141,12 +140,45 @@ async function fetchUsage(params: UsageFetchParams, ctx: UsageFetchContext): Pro
   };
 }
 
-export const usageProvider: UsageProvider = {
-  id: PROVIDER,
-  cacheVersion: 2026111901,
-  supports: params => params.provider === PROVIDER && params.credential.type === "api_key" && !!params.credential.apiKey?.trim(),
-  fetchUsage,
-};
+/**
+ * Usage for the `mistral` provider. With the `mistral-vibe` provider registered, the Vibe budget
+ * is reported there instead (`hideVibe`), so each provider shows the budget it bills.
+ */
+export function createUsageProvider(options: { hideVibe?: boolean } = {}): UsageProvider {
+  return {
+    id: PROVIDER,
+    cacheVersion: options.hideVibe ? 2026121001 : 2026111901,
+    supports: params => params.provider === PROVIDER && params.credential.type === "api_key" && !!params.credential.apiKey?.trim(),
+    async fetchUsage(params, ctx) {
+      if (params.provider !== PROVIDER || params.credential.type !== "api_key" || !params.credential.apiKey?.trim()) return null;
+      if (!canonical(params.baseUrl) || !canonical(params.credential.apiEndpoint)) {
+        ctx.logger?.warn("Mistral billing skipped for noncanonical API origin");
+        return null;
+      }
+      const pools = selectedPools().filter(name => !options.hideVibe || name !== "vibe");
+      return pools.length ? fetchReport(PROVIDER, pools, params.credential.apiKey, params, ctx) : null;
+    },
+  };
+}
+
+export const usageProvider: UsageProvider = createUsageProvider();
+
+/**
+ * Usage for `mistral-vibe`: the Vibe budget, read with the `mistral` provider's key (Vibe's own
+ * sign-in is not available to omp). `key` returns undefined until that key is known.
+ */
+export function createVibeUsageProvider(key: () => string | undefined): UsageProvider {
+  return {
+    id: VIBE_PROVIDER,
+    cacheVersion: 2026121001,
+    supports: params => params.provider === VIBE_PROVIDER,
+    async fetchUsage(params, ctx) {
+      const apiKey = params.provider === VIBE_PROVIDER ? key() : undefined;
+      if (!apiKey) return null;
+      return fetchReport(VIBE_PROVIDER, ["vibe"], apiKey, { ...params, credential: { type: "api_key", apiKey } }, ctx);
+    },
+  };
+}
 
 /** Plan names the billing API documents, in the words Mistral's pricing page uses. */
 const PLAN_NAMES: Record<string, string> = { FREE: "Free", INDIVIDUAL: "Pro", EDU: "Education", TEAM: "Team" };
@@ -167,10 +199,10 @@ function compactDuration(ms: number): string {
  * One status-bar line: the plan, every budget that has an allowance, and the nearest reset.
  * Zero-allowance budgets (a plan without that kind of usage) are left out rather than shown as 0%.
  */
-export function statusText(report: UsageReport, now: number): string | undefined {
+export function statusText(report: UsageReport, now: number, pools: readonly Pool[] = POOLS): string | undefined {
   const parts: string[] = [];
   let reset: number | undefined;
-  for (const name of POOLS) {
+  for (const name of pools) {
     const limit = report.limits.find(candidate => candidate.id === `mistral:${name}:monthly`);
     const fraction = limit?.amount.usedFraction;
     if (!limit || limit.amount.unit === "unknown" || fraction === undefined) continue;
@@ -189,21 +221,123 @@ const REFRESH_MS = 5 * 60_000;
 const FAILURE_RETRY_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const TICK_MS = 60_000;
+const DEFAULT_RESERVE_PCT = 10;
+const NOTICE_MARKER = "notice-2026-12-billing";
+
+function vibeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !/^(0|false|no|off)$/i.test(env.OMP_MISTRAL_VIBE?.trim() ?? "");
+}
+
+/** omp's `retry.usageReservePct`, read from its settings when this omp exposes them. */
+async function reservePct(): Promise<number> {
+  try {
+    const [{ settings }, retry] = await Promise.all([
+      import("@oh-my-pi/pi-coding-agent"),
+      import("@oh-my-pi/pi-coding-agent/session/settings"),
+    ]);
+    const value: unknown = retry.cfgRetryUsageReservePct.get(settings);
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value < 100) return value;
+  } catch {
+    // Older or newer omp without this setting: omp's documented default.
+  }
+  return DEFAULT_RESERVE_PCT;
+}
+
+const MODEL_PROVIDERS: readonly string[] = [PROVIDER, VIBE_PROVIDER];
+
+/**
+ * Where omp goes when a Vibe model reports its allowance spent: the same model on the API where
+ * the ids match (`provider/*` keeps the id), and the API's GLM for the Vibe-hosted GLM models.
+ */
+export const DEFAULT_FALLBACK_CHAINS: Readonly<Record<string, readonly string[]>> = {
+  "mistral-vibe/*": ["mistral/*"],
+  "mistral-vibe/zai-glm-5-3": ["mistral/glm-5-latest"],
+  "mistral-vibe/zai-glm-5-3-flash": ["mistral/glm-5-latest"],
+};
+
+/** `chains` plus the default Vibe chains it lacks, or undefined when nothing is missing. A configured key always wins. */
+export function withDefaultFallbackChains(chains: Readonly<Record<string, readonly string[]>>): Record<string, string[]> | undefined {
+  const missing = Object.entries(DEFAULT_FALLBACK_CHAINS).filter(([key]) => !Object.hasOwn(chains, key));
+  if (!missing.length) return undefined;
+  const merged: Record<string, string[]> = {};
+  for (const [key, chain] of [...Object.entries(chains), ...missing]) merged[key] = [...chain];
+  return merged;
+}
+
+/**
+ * Install the default chains as a runtime-only setting, the way omp itself adds chains: never
+ * written to config.yml, and never over a chain the user configured for the same key.
+ */
+async function installFallbackChains(): Promise<void> {
+  if (/^(0|false|no|off)$/i.test(process.env.OMP_MISTRAL_VIBE_FALLBACK?.trim() ?? "")) return;
+  try {
+    const [{ settings }, retry] = await Promise.all([
+      import("@oh-my-pi/pi-coding-agent"),
+      import("@oh-my-pi/pi-coding-agent/session/settings"),
+    ]);
+    const chains = withDefaultFallbackChains(retry.cfgRetryFallbackChains.get(settings));
+    if (chains) retry.cfgRetryFallbackChains.override(settings, chains);
+  } catch {
+    // An omp without these settings, or not initialised yet: a later session start tries again.
+  }
+}
 
 export default function mistralUsage(pi: ExtensionAPI): void {
-  pi.registerProvider(PROVIDER, { usage: usageProvider });
+  const vibeOn = vibeEnabled();
 
   // omp's own `usage` status-line segment drops monthly windows from providers it does not know,
   // so Mistral gets a status entry of its own. Hook statuses render without any configuration.
   let latest: ExtensionContext | undefined;
   let text: string | undefined;
+  let report: UsageReport | undefined;
+  let reportAt = 0;
   let nextFetchAt = 0;
-  let inFlight = false;
+  let pending: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
+  /** The `mistral` provider's key, kept only when that provider talks to api.mistral.ai. */
+  let mistralKey: string | undefined;
 
   const publish = (ctx: ExtensionContext): void => {
-    ctx.ui.setStatus(STATUS_KEY, ctx.model?.provider === PROVIDER ? text : undefined);
+    ctx.ui.setStatus(STATUS_KEY, MODEL_PROVIDERS.includes(ctx.model?.provider ?? "") ? text : undefined);
   };
+
+  /** Base URL of the `mistral` provider, also when the active model is a Vibe one. */
+  const mistralBaseUrl = (ctx: ExtensionContext): string | undefined => {
+    const model = ctx.model;
+    if (model?.provider === PROVIDER) return model.baseUrl;
+    const registry = ctx.modelRegistry as { getAll?: () => readonly { provider: string; baseUrl?: string }[] };
+    return registry.getAll?.().find(candidate => candidate.provider === PROVIDER)?.baseUrl;
+  };
+
+  /** Fetch the account's budgets once for the status entry and the Vibe budget check. */
+  function update(ctx: ExtensionContext | undefined): Promise<void> {
+    if (pending) return pending;
+    pending = (async () => {
+      try {
+        if (ctx) {
+          mistralKey = canonical(mistralBaseUrl(ctx)) ? (await ctx.modelRegistry.getApiKeyForProvider(PROVIDER))?.trim() || undefined : undefined;
+        }
+        const apiKey = mistralKey;
+        report = apiKey
+          ? await fetchReport(
+              PROVIDER, POOLS, apiKey,
+              { provider: PROVIDER, credential: { type: "api_key", apiKey }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+              { fetch: globalThis.fetch.bind(globalThis) },
+            ) ?? undefined
+          : undefined;
+      } catch {
+        report = undefined;
+      } finally {
+        text = report ? statusText(report, Date.now(), selectedPools()) : undefined;
+        reportAt = Date.now();
+        nextFetchAt = reportAt + (text ? REFRESH_MS : FAILURE_RETRY_MS);
+      }
+    })().finally(() => {
+      // Cleared asynchronously, also when no request was needed, so the next refresh can start.
+      pending = undefined;
+    });
+    return pending;
+  }
 
   async function refresh(ctx: ExtensionContext): Promise<void> {
     if (!ctx.hasUI) return;
@@ -213,29 +347,61 @@ export default function mistralUsage(pi: ExtensionAPI): void {
       timer.unref();
     }
     publish(ctx);
-    const model = ctx.model;
-    if (model?.provider !== PROVIDER || inFlight || Date.now() < nextFetchAt) return;
-    inFlight = true;
-    try {
-      const apiKey = (await ctx.modelRegistry.getApiKeyForProvider(PROVIDER))?.trim();
-      const report = apiKey
-        ? await usageProvider.fetchUsage(
-            { provider: PROVIDER, credential: { type: "api_key", apiKey }, baseUrl: model.baseUrl, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
-            { fetch: globalThis.fetch.bind(globalThis) },
-          )
-        : null;
-      text = report ? statusText(report, Date.now()) : undefined;
-    } catch {
-      text = undefined;
-    } finally {
-      inFlight = false;
-      nextFetchAt = Date.now() + (text ? REFRESH_MS : FAILURE_RETRY_MS);
-    }
+    if (!MODEL_PROVIDERS.includes(ctx.model?.provider ?? "") || pending || Date.now() < nextFetchAt) return;
+    await update(ctx);
     publish(ctx);
   }
 
+  const budget: VibeBudget = {
+    async remaining() {
+      if (mistralKey && Date.now() - reportAt >= REFRESH_MS) await update(undefined);
+      const limit = report?.limits.find(candidate => candidate.id === "mistral:vibe:monthly");
+      const fraction = limit?.amount.remainingFraction;
+      if (!limit || limit.status === "unknown" || fraction === undefined) return undefined;
+      return { fraction, ...(limit.window?.resetsAt !== undefined ? { resetsAt: limit.window.resetsAt } : {}) };
+    },
+    reservePct,
+  };
+
+  pi.registerProvider(PROVIDER, { usage: vibeOn ? createUsageProvider({ hideVibe: true }) : usageProvider });
+
+  let vibe: VibeProvider | undefined;
+  if (vibeOn) {
+    void installFallbackChains();
+    vibe = new VibeProvider({
+      notify: (message, type) => {
+        if (latest?.hasUI) latest.ui.notify(message, type);
+      },
+      budget,
+      clientVersion: CLIENT_VERSION,
+    });
+    const provider = vibe;
+    pi.registerProvider(VIBE_PROVIDER, {
+      // Not contacted: requests go through vibe-acp, which signs in with Vibe's own credentials.
+      baseUrl: "acp://vibe-acp",
+      // An environment variable name that is normally unset, so omp sees a non-secret placeholder key.
+      apiKey: "OMP_MISTRAL_VIBE_PLACEHOLDER_KEY",
+      api: VIBE_API,
+      streamSimple: (model, context, options) => provider.streamSimple(model, context, options),
+      models: modelInputs(),
+      usage: createVibeUsageProvider(() => mistralKey),
+    });
+  }
+
   const onActivity = (_event: unknown, ctx: ExtensionContext): void => { void refresh(ctx); };
-  pi.on("session_start", onActivity);
+  pi.on("session_start", (event, ctx) => {
+    onActivity(event, ctx);
+    if (!vibe) return;
+    void installFallbackChains();
+    if (!ctx.hasUI) return;
+    void once(NOTICE_MARKER, () => ctx.ui.notify(
+      "omp-mistral: since 2026-12-01 Mistral bills omp's mistral/* models to your API allowance. "
+        + "The mistral-vibe/* models run through Mistral's own Vibe agent (vibe-acp) and use your Vibe allowance; "
+        + "see the omp-mistral README to fall back to mistral/* when it runs out.",
+      "info",
+    )).catch(() => undefined);
+    void vibe.ensureInstalled().catch(() => undefined);
+  });
   pi.on("session_switch", onActivity);
   pi.on("agent_start", onActivity);
   pi.on("turn_end", onActivity);

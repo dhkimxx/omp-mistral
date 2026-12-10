@@ -1,6 +1,6 @@
-# omp-mistral-usage
+# omp-mistral
 
-Mistral usage for [omp](https://github.com/can1357/oh-my-pi): your monthly **Vibe Code** and **API** budgets in `omp usage` and `/usage`, plus a one-line entry in the status bar while a Mistral model is active. It shows the plan, reset time and pay-as-you-go state and does not depend on a particular plan. It has been verified live on the Education and Pro plans (see [Compatibility](#compatibility)).
+Mistral for [omp](https://github.com/can1357/oh-my-pi), formerly `omp-mistral-usage`. It shows your monthly **Vibe Code** and **API** budgets in `omp usage` and `/usage`, plus a one-line entry in the status bar while a Mistral model is active. It shows the plan, reset time and pay-as-you-go state and does not depend on a particular plan. It has been verified live on the Education and Pro plans (see [Compatibility](#compatibility)).
 
 ```
 Mistral — 1 account
@@ -11,6 +11,8 @@ Mistral — 1 account
         Monthly budget: 15 USD · Pay-as-you-go overage: disabled
 ```
 
+It also adds a **`mistral-vibe`** provider. Since 2026-12-01 Mistral bills every third-party app, omp included, to the API allowance. The `mistral-vibe/*` models run through Mistral's own Vibe agent (`vibe-acp`) and so use your **Vibe allowance**. When that runs low, omp can switch to `mistral/*` API models on its own and come back after the monthly reset (see [Use your Vibe allowance](#use-your-vibe-allowance-the-mistral-vibe-provider)).
+
 Status bar, with a Mistral model selected and no configuration:
 
 ```
@@ -20,7 +22,13 @@ Mistral Education · Vibe 23% · API 0% · resets 11d17h
 ## Install or update
 
 ```sh
-omp plugin install github:dhkimxx/omp-mistral-usage --force
+omp plugin install github:dhkimxx/omp-mistral --force
+```
+
+**Coming from `omp-mistral-usage`?** The plugin was renamed in 0.3.0. Remove the old one first, then run the command above. Both register Mistral usage, so keeping both would load it twice:
+
+```sh
+omp plugin uninstall omp-mistral-usage
 ```
 
 This one command installs the plugin on a machine that does not have it and brings an existing install up to the newest `main`. It has no pipes or command substitution, so it does not depend on which shell you use or on `sed`, `sort` or `git`. The only requirement is `omp`.
@@ -30,23 +38,92 @@ This one command installs the plugin on a machine that does not have it and brin
 After installing or updating, restart any running omp session so it loads the new code, and check the version with `omp plugin list`. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 - Tested from three states: not installed, an older version (`0.1.0`), and already on the latest.
-- `omp plugin upgrade omp-mistral-usage` is not a substitute: with `0.1.0` installed it answered "up to date (0.1.0)" while a newer revision existed.
+- `omp plugin upgrade omp-mistral` is not a substitute: with `0.1.0` installed it answered "up to date (0.1.0)" while a newer revision existed.
 - Right after a new commit is pushed, the command can still install the previous one for a short while. In a test it caught up within a minute, and on an earlier occasion it took longer. If `omp plugin list` shows the old version, run the command again a little later.
-- To pin a release instead, append its tag, for example `#v0.2.0` (see the [tags](https://github.com/dhkimxx/omp-mistral-usage/tags)).
+- To pin a release instead, append its tag, for example `#v0.2.0` (see the [tags](https://github.com/dhkimxx/omp-mistral/tags)).
 - Over a non-interactive `ssh host '...'`, `omp` may not be on `PATH`. Call it by path, for example `~/.local/bin/omp`.
+
+## Use your Vibe allowance: the `mistral-vibe` provider
+
+Pick one of these models (`/model`, or `omp --model mistral-vibe/mistral-large-4-0`):
+
+| Model | Thinking | Images |
+| --- | --- | --- |
+| `mistral-vibe/mistral-large-4-0` | low, medium, high | yes |
+| `mistral-vibe/zai-glm-5-3` | low, high, max | no |
+| `mistral-vibe/zai-glm-5-3-flash` | low, high, max | yes |
+| `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, max | yes |
+
+### Setup
+
+The plugin does this on its own when omp starts:
+
+- If `vibe-acp` is missing and [uv](https://docs.astral.sh/uv/) is installed, it runs `uv tool install mistral-vibe` in the background and says so. Without uv it tells you to install Vibe. It never installs uv.
+- It shows a one-time note about the billing change.
+
+You do one thing yourself: sign in to Vibe once by running `vibe` in a terminal, if you have not already. The plugin uses that sign-in and never sees your Vibe credentials.
+
+### How it works
+
+- **One Vibe session per omp session.** Each omp session drives one `vibe-acp` process over the Agent Client Protocol. omp's system prompt and conversation go to Vibe, and Vibe's own agent loop and system prompt do the work. Requests come from Mistral's client, so they bill the Vibe allowance; nothing marks or spoofs the billing. The plugin introduces itself to `vibe-acp` as `omp-mistral`.
+- **omp's tools, run by omp.** Vibe's own file, shell, connector and sub-agent tools are switched off. omp's tools are offered to Vibe as an MCP server on `127.0.0.1` at a random, per-session URL. When Vibe wants a tool, the plugin holds Vibe's permission request open and hands the call to omp, which runs it as usual: approvals, diffs and the UI behave as with any model. The result goes back to Vibe, which pauses its own tool deadlines while it waits, so long-running tools are fine.
+- **Your Vibe settings stay yours.** `vibe-acp` runs with its own `VIBE_HOME` in `~/.omp/mistral-vibe/home` with a config the plugin writes. `~/.vibe/config.toml` is never touched, and `VIBE_*` variables from your shell are not passed on. Sign-in carries over without copying secrets. API keys and OIDC tokens live in the OS keyring, which every Vibe home shares. The small `auth_mechanism.json` is copied, and a `~/.vibe/.env` is linked, not copied.
+- **Continuity.** A follow-up message continues the same Vibe session. If the conversation changes under it (compaction, editing an earlier message, a branch), the plugin starts a fresh Vibe session and replays the conversation into it. After 10 idle minutes the process stops; the next message restores the session.
+
+What to expect:
+
+- **Latency.** The first message of a session waits about 5 seconds for `vibe-acp` to start. Vibe also searches for the right tool before its first call, so a tool step takes longer than on `mistral/*`.
+- **Vibe's code mode.** Vibe calls tools from small TypeScript programs and sees what those programs return. When a program condenses a tool result, the model may not have seen all of it, so it can need to read a file again.
+
+### Falling back to the API when Vibe runs out
+
+This needs no setup. The plugin adds these fallback chains to omp as a runtime-only setting, the way omp adds chains of its own. Nothing is written to `~/.omp/agent/config.yml`:
+
+```yaml
+retry:
+  fallbackChains:
+    "mistral-vibe/*": ["mistral/*"]                 # same model id on the API
+    "mistral-vibe/zai-glm-5-3": ["mistral/glm-5-latest"]
+    "mistral-vibe/zai-glm-5-3-flash": ["mistral/glm-5-latest"]
+```
+
+A chain you configure for the same key wins, so put your own in `config.yml` to send a Vibe model elsewhere. A chain added while omp runs takes effect at the next start. omp's default `retry.fallbackOn: any` also switches on errors other than usage limits. Set `retry.fallbackOn: usage-limit` to switch only when an allowance runs out.
+
+The switch happens on two signals:
+
+- **Before the allowance is gone.** Before each new prompt, the plugin checks the Vibe budget it last read (at most five minutes old) against omp's reserve margin, `retry.usageReservePct` (10% by default). At or below it, the plugin answers with a usage-limit error, and omp moves to the fallback model with no prompt.
+- **When Vibe refuses.** If Vibe reports "You're out of Vibe allowance", omp switches the same way.
+
+Both errors carry the reset date. With the default `retry.fallbackRevertPolicy: cooldown-expiry`, omp tries the Vibe model again after the monthly reset. The budget check needs the `mistral` provider's key, the same one the usage report uses. Without that key, only Vibe's own refusal triggers the switch.
+
+### Turning it off
+
+| Variable | Effect |
+| --- | --- |
+| `OMP_MISTRAL_VIBE=off` | No `mistral-vibe` provider; usage reports as before |
+| `OMP_MISTRAL_VIBE_AUTO_INSTALL=off` | Never run `uv tool install` |
+| `OMP_MISTRAL_VIBE_FALLBACK=off` | Add no default fallback chains |
+| `OMP_MISTRAL_VIBE_ACP=/path/to/vibe-acp` | Use this binary instead of searching `PATH` and `~/.local/bin` |
+| `OMP_MISTRAL_VIBE_DIR=/path` | Keep the Vibe home and markers here instead of `~/.omp/mistral-vibe` |
+
+On a system with no OS keyring, Vibe keeps OIDC tokens in a file inside its home. There, sign in once for the plugin's home with `VIBE_HOME=~/.omp/mistral-vibe/home vibe`.
 
 ## Uninstall
 
 ```sh
-omp plugin uninstall omp-mistral-usage
+omp plugin uninstall omp-mistral
 ```
+
+The plugin's Vibe home and markers stay in `~/.omp/mistral-vibe`. Delete that folder too for a clean removal. Vibe itself, installed with `uv tool install mistral-vibe`, stays; remove it with `uv tool uninstall mistral-vibe`.
 
 ## What it reports
 
-| Budget | Drawn on by |
-| --- | --- |
-| `Vibe monthly budget` | keys minted by `omp login mistral`: the Vibe Code allowance of your plan, per upstream's description of the login |
-| `API monthly budget` | console API keys (`MISTRAL_API_KEY`), per Mistral's plan model; not tested here |
+| Budget | Drawn on by | Reported under |
+| --- | --- | --- |
+| `Vibe monthly budget` | Mistral's own clients, including `mistral-vibe/*` models | `mistral-vibe` (`mistral` when that provider is off) |
+| `API monthly budget` | every third-party app since 2026-12-01, including omp's `mistral/*` models with either key kind | `mistral` |
+
+Before 2026-12-01 a key from `omp login mistral` drew on the Vibe budget. Since then the billing API counts omp's `mistral/*` traffic against the API budget for both key kinds, which was observed on an Education plan.
 
 - USD budgets show dollars. Any other currency shows a percentage with the currency named in a note.
 - Status is `ok` below 80%, `warning` from 80%, and `exhausted` at or past the budget. With pay-as-you-go enabled, usage past the allowance stays `warning` because it is billed rather than stopped.
@@ -62,7 +139,7 @@ omp's `/usage` overview draws a card only for a provider with something used. Wh
 
 omp's built-in `usage` status-line segment only understands 5-hour, daily and weekly windows, plus monthly windows from a hard-coded list of providers (Cursor, OpenCode Go, Alibaba Token Plan). Mistral's monthly budgets are not on that list, so the segment stays empty. This plugin sets its own status entry instead, which omp renders without any setting (`statusLine.showHookStatus` is on by default).
 
-- It appears only while the active model's provider is `mistral`, and only in the interactive UI. Without a UI (print mode, RPC) it makes no request.
+- It appears only while the active model's provider is `mistral` or `mistral-vibe`, and only in the interactive UI. Without a UI (print mode, RPC) it makes no request.
 - It refreshes on session start, each turn and agent run, and once a minute for model switches, but asks the billing API at most every five minutes, and every minute while it is failing. `omp usage` has its own cache and request.
 - It is hidden when there is no key, the key is rejected, the API is unreachable, the model uses a custom base URL, or the plan has no allowance.
 - With a custom status line that lists the `status` segment, omp renders extension status entries there instead of below the bar.
@@ -74,18 +151,18 @@ It calls `GET /v1/billing/budget` and `GET /v1/billing/subscription` on `https:/
 - Reading the budget needs the `see_org_inference_usage` permission. A `401` or `403` is reported as an authentication error rather than as zero usage.
 - The subscription call is optional. If it fails you lose the plan name and the subscription's pay-as-you-go flag, not the budgets.
 
-## Known limitation: a key bills one budget, but omp cannot be told which
+## Choosing which budgets `mistral` reports
 
-Nothing in a stored credential says whether a key draws from the Vibe budget or the API budget, and a plugin cannot register the ranking strategy omp uses for its built-in providers. So both budgets are reported.
+With the `mistral-vibe` provider on (the default), `mistral` reports only the API budget, the one its traffic draws on, and `mistral-vibe` reports the Vibe budget. omp's usage-aware fallback (`retry.usageAwareFallback`) counts every limit a provider reports, so each provider shows only the budget it bills.
 
-omp's usage-aware fallback (`retry.usageAwareFallback`) counts every reported limit. A drained budget your key does not use, such as the $15 API credit of an EDU plan while you sign in through Vibe, can therefore mark the key as depleted. Set `MISTRAL_USAGE_POOLS` to report only the budget your key draws from:
+With `OMP_MISTRAL_VIBE=off`, `mistral` reports both. `MISTRAL_USAGE_POOLS` then narrows it to one:
 
 ```sh
-export MISTRAL_USAGE_POOLS=vibe   # keys from `omp login mistral`
-export MISTRAL_USAGE_POOLS=api    # console API keys
+export MISTRAL_USAGE_POOLS=api    # what omp's mistral/* models bill since 2026-12-01
+export MISTRAL_USAGE_POOLS=vibe
 ```
 
-Unset, empty, or unrecognised values report both.
+Unset, empty, or unrecognised values report both. The status bar always shows both budgets, filtered by `MISTRAL_USAGE_POOLS`.
 
 ## Relation to omp itself
 
@@ -93,7 +170,7 @@ Mistral usage is not built into omp yet. Pull requests that add it ([#19552](htt
 
 ## Compatibility
 
-Tested with omp 19.0.0 and 18.22.0 types. Verified live against Mistral Vibe sign-in keys on an **Education** plan (Vibe $150, API $15) and a **Pro** (`INDIVIDUAL`) plan (Vibe $300, API $30). The Free, Team and Enterprise handling follows Mistral's [OpenAPI spec](https://docs.mistral.ai/openapi.yaml) and is covered by tests that use spec-shaped payloads, not by a live account of those plans. If your plan reports something unexpected, open an issue with the output of `omp usage --provider mistral --json`, with account identifiers removed.
+Tested with omp 19.4.9 (and 19.0.0 and 18.22.0 types for the usage report), and Mistral Vibe 3.2.1 for the `mistral-vibe` provider. Verified live against Mistral Vibe sign-in keys on an **Education** plan (Vibe $150, API $15) and a **Pro** (`INDIVIDUAL`) plan (Vibe $300, API $30). The Free, Team and Enterprise handling follows Mistral's [OpenAPI spec](https://docs.mistral.ai/openapi.yaml) and is covered by tests that use spec-shaped payloads, not by a live account of those plans. If your plan reports something unexpected, open an issue with the output of `omp usage --provider mistral --json`, with account identifiers removed.
 
 ## Development
 
@@ -103,7 +180,7 @@ npm rebuild bun --ignore-scripts=false
 npm run verify
 ```
 
-`verify` runs the type check and the Bun tests. Tests never touch the network or a real key.
+`verify` runs the type check and the Bun tests. Tests never touch the network or a real key: the `mistral-vibe` tests drive a scripted stand-in for `vibe-acp` and a loopback MCP bridge.
 
 ## License
 

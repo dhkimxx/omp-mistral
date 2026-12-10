@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import type { UsageFetchContext, UsageFetchParams } from "@oh-my-pi/pi-ai";
 import { ProviderHttpError } from "@oh-my-pi/pi-ai/error";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import mistralUsage, { statusText, usageProvider } from "./index.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import mistralUsage, { createUsageProvider, createVibeUsageProvider, DEFAULT_FALLBACK_CHAINS, statusText, usageProvider, withDefaultFallbackChains } from "./index.js";
 
 const detail = (usage_percentage: number, initial_budget = 100, currency: unknown = "USD", payg_enabled: unknown = false) => ({
   usage_percentage, initial_budget, currency, reset_at: "2026-12-01T00:00:00Z", payg_enabled,
@@ -196,7 +199,10 @@ test("status text counts over-budget use, omits the reset once it has passed, an
   assert.equal(statusText(noPlan!, Date.parse("2026-12-01T00:00:00Z")), "Mistral · Vibe 5%");
 });
 
+const VIBE_ENV = ["OMP_MISTRAL_VIBE", "OMP_MISTRAL_VIBE_AUTO_INSTALL", "OMP_MISTRAL_VIBE_ACP", "OMP_MISTRAL_VIBE_DIR"] as const;
+
 interface Wiring {
+  registered: Map<string, Record<string, unknown>>;
   statuses: (string | undefined)[];
   requests: { url: string; authorization: string | undefined }[];
   keyLookups: number;
@@ -208,11 +214,15 @@ interface Wiring {
 }
 
 async function wired(
-  options: { hasUI?: boolean; apiKey?: string | undefined; baseUrl?: string; status?: number },
+  options: { hasUI?: boolean; apiKey?: string | undefined; baseUrl?: string; status?: number; vibe?: boolean },
   run: (wiring: Wiring) => Promise<void>,
 ): Promise<void> {
   const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
-  const pi = { registerProvider() {}, on(event: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(event, handler); } } as unknown as ExtensionAPI;
+  const registered = new Map<string, Record<string, unknown>>();
+  const pi = {
+    registerProvider(name: string, config: Record<string, unknown>) { registered.set(name, config); },
+    on(event: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(event, handler); },
+  } as unknown as ExtensionAPI;
   const statuses: (string | undefined)[] = [];
   const requests: { url: string; authorization: string | undefined }[] = [];
   let waiting: { total: number; resolve: () => void } | undefined;
@@ -221,6 +231,7 @@ async function wired(
   const ctx = {
     hasUI: options.hasUI ?? true,
     ui: {
+      notify: () => undefined,
       setStatus: (_key: string, text: string | undefined) => {
         statuses.push(text);
         if (waiting && statuses.length >= waiting.total) waiting.resolve();
@@ -240,11 +251,17 @@ async function wired(
     return new Response(JSON.stringify(body), { status: options.status ?? 200 });
   }) as typeof fetch;
   const previousPools = process.env.MISTRAL_USAGE_POOLS;
+  const previousVibe = Object.fromEntries(VIBE_ENV.map(name => [name, process.env[name]]));
   delete process.env.MISTRAL_USAGE_POOLS;
+  process.env.OMP_MISTRAL_VIBE = options.vibe ? "on" : "off";
+  // Never install or launch Vibe, and keep markers out of the real home.
+  process.env.OMP_MISTRAL_VIBE_AUTO_INSTALL = "off";
+  process.env.OMP_MISTRAL_VIBE_ACP = "/nonexistent/vibe-acp";
+  process.env.OMP_MISTRAL_VIBE_DIR = await mkdtemp(join(tmpdir(), "omp-mistral-test-"));
   mistralUsage(pi);
   try {
     await run({
-      statuses, requests,
+      registered, statuses, requests,
       get keyLookups() { return keyLookups; },
       emit: event => handlers.get(event)?.({}, ctx),
       setProvider: next => { provider = next; },
@@ -260,6 +277,11 @@ async function wired(
     handlers.get("session_shutdown")?.({}, ctx);
     globalThis.fetch = original;
     if (previousPools !== undefined) process.env.MISTRAL_USAGE_POOLS = previousPools;
+    await rm(process.env.OMP_MISTRAL_VIBE_DIR ?? "", { recursive: true, force: true });
+    for (const [name, value] of Object.entries(previousVibe)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 }
 
@@ -324,4 +346,46 @@ test("a rejected key hides the entry instead of showing stale numbers", async ()
     assert.ok(w.statuses.every(text => text === undefined));
     assert.equal(w.requests.length, 1);
   });
+});
+
+test("with the Vibe provider on, mistral-vibe carries the Vibe models and the status entry follows it", async () => {
+  await wired({ vibe: true }, async w => {
+    const vibe = w.registered.get("mistral-vibe");
+    assert.ok(vibe);
+    assert.equal(vibe.api, "mistral-vibe-acp");
+    assert.deepEqual((vibe.models as { id: string }[]).map(model => model.id),
+      ["mistral-large-4-0", "zai-glm-5-3", "zai-glm-5-3-flash", "deepseek-v4-1-flash-1017"]);
+    assert.equal((w.registered.get("mistral")?.usage as { cacheVersion: number }).cacheVersion, 2026121001);
+    w.setProvider("mistral-vibe");
+    w.emit("session_start");
+    await w.settled(2);
+    assert.match(w.last() ?? "", STATUS_PATTERN);
+    assert.equal(w.requests[0]?.authorization, "Bearer test-key");
+  });
+});
+
+test("with the Vibe provider on, mistral reports the API budget and mistral-vibe the Vibe budget", async () => {
+  const budgets = { vibe_budget: detail(40, 150), api_budget: detail(10, 15) };
+  const h = harness(budgets);
+  await withPools(undefined, async () => {
+    const api = await createUsageProvider({ hideVibe: true }).fetchUsage(h.params, h.ctx);
+    assert.deepEqual(api?.limits.map(limit => limit.id), ["mistral:api:monthly"]);
+    const vibeParams = { ...h.params, provider: "mistral-vibe", credential: { type: "api_key" as const, apiKey: "placeholder" } };
+    assert.equal(await createVibeUsageProvider(() => undefined).fetchUsage(vibeParams, h.ctx), null);
+    const vibe = await createVibeUsageProvider(() => "mistral-key").fetchUsage(vibeParams, h.ctx);
+    assert.deepEqual(vibe?.limits.map(limit => [limit.id, limit.scope.provider]), [["mistral:vibe:monthly", "mistral-vibe"]]);
+    const last = h.calls.at(-1)?.init.headers as Record<string, string>;
+    assert.equal(last.Authorization, "Bearer mistral-key");
+  });
+});
+
+test("default Vibe fallback chains are added only where the user configured none", () => {
+  assert.deepEqual(withDefaultFallbackChains({}), DEFAULT_FALLBACK_CHAINS);
+  const mine = { "mistral-vibe/*": ["mistral/mistral-medium"], default: ["openai/gpt-x"] };
+  assert.deepEqual(withDefaultFallbackChains(mine), {
+    ...mine,
+    "mistral-vibe/zai-glm-5-3": ["mistral/glm-5-latest"],
+    "mistral-vibe/zai-glm-5-3-flash": ["mistral/glm-5-latest"],
+  });
+  assert.equal(withDefaultFallbackChains(withDefaultFallbackChains({})!), undefined);
 });
