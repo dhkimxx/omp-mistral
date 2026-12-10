@@ -56,6 +56,8 @@ Pick one of these models (`/model`, or `omp --model mistral-vibe/mistral-large-4
 
 This is the built-in list. Once Vibe has written its model catalog (`model_catalog_cache.json` in its home, the plugin's own or `~/.vibe`), the plugin lists the models of that catalog instead, with the context window, thinking levels and image support Vibe reports for your plan, at the next start. Context windows are the models' own, the same as the `mistral/*` rows of the same models; Vibe still compacts a long session on its own at its threshold (400k tokens for these models).
 
+**Prices.** Vibe bills a monthly allowance, not tokens, so a `mistral-vibe/*` model carries the API price of the same model (per million tokens: Mistral Large 4 $0.68 in / $2.09 out, Mistral Medium $1.50 / $7.50, DeepSeek V4.1 Flash $0.30 / $1.20, GLM 5.3 and GLM 5.3 Flash $1.40 / $4.40 as `glm-5-latest`). omp's session cost and `/stats` show that equivalent API cost, not an amount taken from the Vibe allowance; the allowance itself is in `omp usage`. A model without a known price stays unpriced.
+
 ### Setup
 
 The plugin does this on its own when omp starts:

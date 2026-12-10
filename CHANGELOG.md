@@ -4,6 +4,7 @@
 
 - Show the Vibe and the API budget in one `Mistral` entry of `omp usage` and `/usage`. `mistral-vibe` no longer has a usage report of its own, and the `mistral` report no longer hides the Vibe budget. With `retry.usageAwareFallback` on, set `MISTRAL_USAGE_POOLS=api` to keep a spent Vibe budget from marking the `mistral` credential depleted.
 - Give `mistral-vibe` models the context window of the model itself (1M for the built-in four, as on the `mistral/*` rows) instead of a fixed 400k, and matching output limits. When Vibe has written its model catalog, the list, context windows, thinking levels and image support come from it, so models and numbers follow your plan.
+- Price `mistral-vibe` models at the API price of the same model instead of free, and compute each step's cost from Vibe's token counts, so the model list, session cost and `/stats` show an equivalent API cost. GLM 5.3 Flash uses the `glm-5-latest` price.
 
 ## 0.3.0
 

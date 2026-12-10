@@ -99,6 +99,22 @@ export function readVibeCatalog(env: NodeJS.ProcessEnv = process.env): VibeModel
   return models.length ? models : undefined;
 }
 
+/**
+ * USD per million tokens of the `mistral/*` API row of the same model. Vibe bills a monthly allowance,
+ * not tokens, so these are the equivalent API prices: they make omp's session cost and `/stats` mean
+ * something, and they match what the model shows under `mistral/*`. GLM 5.3 and its Flash variant
+ * both use the API's `glm-5-latest` price. A model without an entry stays unpriced.
+ */
+const GLM_PRICE = { input: 1.4, output: 4.4, cacheRead: 0.14 };
+const PRICES: Readonly<Record<string, { input: number; output: number; cacheRead: number }>> = {
+  "mistral-large-4-0": { input: 0.68, output: 2.09, cacheRead: 0.07 },
+  "mistral-medium-latest": { input: 1.5, output: 7.5, cacheRead: 0.15 },
+  "deepseek-v4-1-flash-1017": { input: 0.3, output: 1.2, cacheRead: 0.007 },
+  "zai-glm-5-3": GLM_PRICE,
+  "zai-glm-5-3-flash": GLM_PRICE,
+};
+const NO_PRICE = { input: 0, output: 0, cacheRead: 0 };
+
 type ModelInput = NonNullable<ProviderConfigInput["models"]>[number];
 
 /** The models to register, from Vibe's own catalog when it has been written, else the built-in list. */
@@ -112,7 +128,7 @@ export function modelInputs(env: NodeJS.ProcessEnv = process.env): ModelInput[] 
     ...(model.thinking.length > 0 ? { thinking: { mode: "effort", efforts: model.thinking } as unknown as NonNullable<ModelInput["thinking"]> } : {}),
     input: model.image ? ["text", "image"] : ["text"],
     supportsTools: true,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: { ...(PRICES[model.id] ?? NO_PRICE), cacheWrite: 0 },
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
   }));

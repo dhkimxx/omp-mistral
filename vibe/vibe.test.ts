@@ -155,7 +155,7 @@ const MODEL = {
   baseUrl: "acp://vibe-acp",
   reasoning: true,
   input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  cost: { input: 1.4, output: 4.4, cacheRead: 0.14, cacheWrite: 0 },
   contextWindow: 400_000,
   maxTokens: 32_768,
 } as unknown as Model;
@@ -202,6 +202,12 @@ test("a plain turn streams text and Vibe's token usage", async () => {
   assert.deepEqual(message.content.map(part => part.type), ["thinking", "text"]);
   assert.equal((message.content[1] as { text: string }).text, "Hello");
   assert.deepEqual([message.usage.input, message.usage.cacheRead, message.usage.output, message.usage.contextTokens], [2000, 4000, 20, 6000]);
+  // 2000 uncached input, 4000 cached and 20 output tokens at GLM's per-million prices.
+  assert.deepEqual(
+    [message.usage.cost.input, message.usage.cost.output, message.usage.cost.cacheRead, message.usage.cost.cacheWrite].map(value => Number(value.toFixed(9))),
+    [0.0028, 0.000088, 0.00056, 0],
+  );
+  assert.equal(Number(message.usage.cost.total.toFixed(9)), 0.003448);
   assert.equal(agent.sessions, 1);
   assert.match(agent.prompts[0]!, /<host-instructions>[\s\S]*You are omp\.[\s\S]*<\/host-instructions>\nhi$/);
   const init = agent.received.find(entry => entry.method === "initialize")!;
@@ -373,6 +379,11 @@ test("models take their window, reasoning levels and vision from Vibe's own cata
     ]);
     assert.equal(models[0].maxTokens, 131_072);
     assert.equal(models[1].maxTokens, 32_768);
+    assert.deepEqual(models.map(model => model.cost), [
+      { input: 1.4, output: 4.4, cacheRead: 0.14, cacheWrite: 0 },
+      { input: 1.5, output: 7.5, cacheRead: 0.15, cacheWrite: 0 },
+      { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ]);
     assert.equal(vibeThinking("mistral-medium-latest", { disableReasoning: true }), "none");
     assert.equal(vibeThinking("mistral-medium-latest", { reasoning: "low" as never }), "high");
     assert.equal(vibeThinking("text-only", { reasoning: "high" as never }), undefined);

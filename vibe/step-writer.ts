@@ -12,15 +12,20 @@ export interface StepUsage {
   context: number;
 }
 
+type Rates = Pick<Model["cost"], "input" | "output" | "cacheRead">;
+
 export class StepWriter {
   readonly output: AssistantMessage;
   readonly #stream: AssistantMessageEventStream;
+  /** USD per million tokens, from the registered model. */
+  readonly #rates: Rates;
   #textIndex: number | undefined;
   #thinkingIndex: number | undefined;
   #done = false;
 
   constructor(model: Model, stream: AssistantMessageEventStream) {
     this.#stream = stream;
+    this.#rates = model.cost;
     this.output = {
       role: "assistant",
       content: [],
@@ -93,6 +98,12 @@ export class StepWriter {
     target.output = usage.output;
     target.totalTokens = usage.input + usage.cacheRead + usage.output;
     if (usage.context > 0) target.contextTokens = usage.context;
+    const cost = target.cost;
+    cost.input = this.#rates.input * usage.input / 1_000_000;
+    cost.output = this.#rates.output * usage.output / 1_000_000;
+    cost.cacheRead = this.#rates.cacheRead * usage.cacheRead / 1_000_000;
+    cost.cacheWrite = 0;
+    cost.total = cost.input + cost.output + cost.cacheRead;
   }
 
   finish(reason: "stop" | "length" | "toolUse"): void {
