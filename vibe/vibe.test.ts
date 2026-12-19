@@ -303,6 +303,9 @@ test("the reserve check refuses a new prompt before Vibe starts, and allows unkn
   assert.equal(agent.spawned, 0);
   await checkBudget({ remaining: async () => undefined, reservePct: async () => 10 });
   await checkBudget({ remaining: async () => ({ fraction: 0.5 }), reservePct: async () => 10 });
+  // Nowhere to fall back to: the API allowance is spent as well, so the reserve does not stop Vibe.
+  await checkBudget({ remaining: async () => ({ fraction: 0.05, apiExhausted: true }), reservePct: async () => 10 });
+  await assert.rejects(checkBudget({ remaining: async () => ({ fraction: 0.05, apiExhausted: false }), reservePct: async () => 10 }));
 });
 
 test("an abort cancels Vibe's turn and keeps the session for the next prompt", async () => {

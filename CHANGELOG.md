@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check the Vibe budget before a prompt in runs without a UI (`omp -p`, RPC) too. It needed a UI session to learn the `mistral` key, so there the reserve margin never applied and omp moved to `mistral/*` only after Vibe itself refused.
+- Do not stop a `mistral-vibe` prompt at the reserve margin when the API allowance is spent as well (or the plan has none). The switch to `mistral/*` would only end in a `402`, so Vibe now runs until it refuses by itself.
 - Keep a `mistral-vibe` turn running when omp ends a side request. After every side turn (a subagent's completion probe, which omp runs from two minutes into each TUI subagent, `/btw` and the like) omp releases the side session on every provider state of the conversation, and the main session's Vibe host closed on that call too: the main turn failed with "Mistral Vibe turn is gone" and omp fell back to `mistral/*`. A host now closes only for its own session.
 - Stop parallel `mistral-vibe` launches from failing with `ENOENT … rename 'config.toml.<pid>.tmp'`. Every launch rewrote the managed `config.toml`, because Vibe stores it in its own layout (one array item per line), and launches in one omp process shared one temp file. The settings are now compared by value, so Vibe's layout and its own `active_model` lines stay, and each write uses its own temp file.
 - Show the Vibe and the API budget in one `Mistral` entry of `omp usage` and `/usage`. `mistral-vibe` no longer has a usage report of its own, and the `mistral` report no longer hides the Vibe budget. With `retry.usageAwareFallback` on, set `MISTRAL_USAGE_POOLS=api` to keep a spent Vibe budget from marking the `mistral` credential depleted.

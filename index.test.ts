@@ -214,7 +214,7 @@ interface Wiring {
 }
 
 async function wired(
-  options: { hasUI?: boolean; apiKey?: string | undefined; baseUrl?: string; status?: number; vibe?: boolean },
+  options: { hasUI?: boolean; apiKey?: string | undefined; baseUrl?: string; status?: number; vibe?: boolean; vibeUsed?: number; apiUsed?: number },
   run: (wiring: Wiring) => Promise<void>,
 ): Promise<void> {
   const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
@@ -246,7 +246,7 @@ async function wired(
     const url = String(input);
     requests.push({ url, authorization: (init?.headers as Record<string, string> | undefined)?.Authorization });
     const body = url.endsWith("/budget")
-      ? { vibe_budget: { ...detail(22.9, 150), reset_at: future }, api_budget: { ...detail(0, 15), reset_at: future } }
+      ? { vibe_budget: { ...detail(options.vibeUsed ?? 22.9, 150), reset_at: future }, api_budget: { ...detail(options.apiUsed ?? 0, 15), reset_at: future } }
       : { plan_name: "EDU", payg_enabled: false, vibe_payg_enabled: false, enterprise: false };
     return new Response(JSON.stringify(body), { status: options.status ?? 200 });
   }) as typeof fetch;
@@ -378,6 +378,38 @@ test("mistral reports the Vibe and the API budget together", async () => {
   await withPools("api", async () => {
     const report = await usageProvider.fetchUsage(h.params, h.ctx);
     assert.deepEqual(report?.limits.map(limit => limit.id), ["mistral:api:monthly"]);
+  });
+});
+
+interface VibeStreaming {
+  streamSimple(model: unknown, context: unknown, options?: unknown): { result(): Promise<{ stopReason: string; errorMessage?: string }> };
+}
+
+/** One throwaway Vibe request through the registered provider; vibe-acp is not installed, so a request that passes the budget check ends in "not installed". */
+async function vibeRequest(w: Wiring): Promise<{ stopReason: string; errorMessage?: string }> {
+  const vibe = w.registered.get("mistral-vibe") as unknown as VibeStreaming;
+  const model = { id: "zai-glm-5-3-flash", api: "mistral-vibe-acp", provider: "mistral-vibe", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  return vibe.streamSimple(model, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }).result();
+}
+
+test("a nearly spent Vibe allowance refuses the request in a run without a UI too", async () => {
+  await wired({ hasUI: false, vibe: true, vibeUsed: 95 }, async w => {
+    w.emit("session_start");
+    const message = await vibeRequest(w);
+    assert.equal(message.stopReason, "error");
+    assert.match(message.errorMessage ?? "", /5% of the monthly Vibe allowance left/);
+  });
+});
+
+test("with the API allowance spent too, a low Vibe allowance is used until Vibe itself refuses", async () => {
+  await wired({ hasUI: false, vibe: true, vibeUsed: 95, apiUsed: 100 }, async w => {
+    w.emit("session_start");
+    const message = await vibeRequest(w);
+    assert.match(message.errorMessage ?? "", /not installed/);
+  });
+  await wired({ hasUI: false, vibe: true, vibeUsed: 95, apiUsed: 50 }, async w => {
+    w.emit("session_start");
+    assert.match((await vibeRequest(w)).errorMessage ?? "", /allowance left/);
   });
 });
 

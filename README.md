@@ -98,7 +98,9 @@ The switch happens on two signals:
 - **Before the allowance is gone.** Before each new prompt, the plugin checks the Vibe budget it last read (at most five minutes old) against omp's reserve margin, `retry.usageReservePct` (10% by default). At or below it, the plugin answers with a usage-limit error, and omp moves to the fallback model with no prompt.
 - **When Vibe refuses.** If Vibe reports "You're out of Vibe allowance", omp switches the same way.
 
-Both errors carry the reset date. With the default `retry.fallbackRevertPolicy: cooldown-expiry`, omp tries the Vibe model again after the monthly reset. The budget check needs the `mistral` provider's key, the same one the usage report uses. Without that key, only Vibe's own refusal triggers the switch.
+Both errors carry the reset date. With the default `retry.fallbackRevertPolicy: cooldown-expiry`, omp tries the Vibe model again after the monthly reset. The budget check needs the `mistral` provider's key, the same one the usage report uses, and also runs without a UI (print mode, RPC). Without that key, only Vibe's own refusal triggers the switch.
+
+When the API allowance is spent too (or the plan has none), the reserve does not stop Vibe: there is nothing to switch to, so Vibe runs until it refuses by itself.
 
 ### Turning it off
 

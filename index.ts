@@ -276,6 +276,8 @@ export default function mistralUsage(pi: ExtensionAPI): void {
   let timer: NodeJS.Timeout | undefined;
   /** The `mistral` provider's key, kept only when that provider talks to api.mistral.ai. */
   let mistralKey: string | undefined;
+  /** The latest session context, with or without a UI: the Vibe budget check reads the key through it. */
+  let keyCtx: ExtensionContext | undefined;
 
   const publish = (ctx: ExtensionContext): void => {
     ctx.ui.setStatus(STATUS_KEY, MODEL_PROVIDERS.includes(ctx.model?.provider ?? "") ? text : undefined);
@@ -334,11 +336,14 @@ export default function mistralUsage(pi: ExtensionAPI): void {
 
   const budget: VibeBudget = {
     async remaining() {
-      if (mistralKey && Date.now() - reportAt >= REFRESH_MS) await update(undefined);
+      if (Date.now() - reportAt >= REFRESH_MS) await update(keyCtx);
       const limit = report?.limits.find(candidate => candidate.id === "mistral:vibe:monthly");
       const fraction = limit?.amount.remainingFraction;
       if (!limit || limit.status === "unknown" || fraction === undefined) return undefined;
-      return { fraction, ...(limit.window?.resetsAt !== undefined ? { resetsAt: limit.window.resetsAt } : {}) };
+      // The fallback target is the API allowance: spent, or a plan without one, there is nothing to switch to.
+      const api = report?.limits.find(candidate => candidate.id === "mistral:api:monthly");
+      const apiExhausted = api !== undefined && (api.status === "exhausted" || (api.status === "unknown" && api.amount.unit === "unknown"));
+      return { fraction, apiExhausted, ...(limit.window?.resetsAt !== undefined ? { resetsAt: limit.window.resetsAt } : {}) };
     },
     reservePct,
   };
@@ -369,7 +374,10 @@ export default function mistralUsage(pi: ExtensionAPI): void {
     });
   }
 
-  const onActivity = (_event: unknown, ctx: ExtensionContext): void => { void refresh(ctx); };
+  const onActivity = (_event: unknown, ctx: ExtensionContext): void => {
+    keyCtx = ctx;
+    void refresh(ctx);
+  };
   pi.on("session_start", (event, ctx) => {
     onActivity(event, ctx);
     if (!vibe) return;
@@ -391,6 +399,7 @@ export default function mistralUsage(pi: ExtensionAPI): void {
     clearInterval(timer);
     timer = undefined;
     latest = undefined;
+    keyCtx = undefined;
     text = undefined;
     nextFetchAt = 0;
     if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);

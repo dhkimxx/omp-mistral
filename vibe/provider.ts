@@ -166,7 +166,7 @@ export function vibeThinking(models: readonly VibeModel[], modelId: string, opti
 /** The Vibe budget as the usage cache last saw it. */
 export interface VibeBudget {
   /** Remaining fraction of the monthly Vibe allowance, or undefined when unknown. */
-  remaining(): Promise<{ fraction: number; resetsAt?: number } | undefined>;
+  remaining(): Promise<{ fraction: number; resetsAt?: number; apiExhausted?: boolean } | undefined>;
   /** omp's reserve margin in percent (retry.usageReservePct). */
   reservePct(): Promise<number>;
 }
@@ -180,7 +180,9 @@ function exhaustedError(message: string, resetsAt: number | undefined, now = Dat
 export async function checkBudget(budget: VibeBudget | undefined): Promise<void> {
   if (!budget) return;
   const state = await budget.remaining();
-  if (!state) return;
+  // The reserve exists to move to the API before Vibe refuses; with no API allowance left that move only
+  // trades Vibe for a refusal, so Vibe runs until it refuses by itself.
+  if (!state || state.apiExhausted) return;
   const reserve = await budget.reservePct();
   const left = state.fraction * 100;
   if (left > reserve) return;
