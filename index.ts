@@ -381,6 +381,7 @@ export default function mistralUsage(pi: ExtensionAPI): void {
   pi.on("session_start", (event, ctx) => {
     onActivity(event, ctx);
     if (!vibe) return;
+    if (ctx.model?.provider === VIBE_PROVIDER) void vibe.prewarm(ctx.cwd);
     void installFallbackChains();
     if (!ctx.hasUI) return;
     void once(NOTICE_MARKER, () => ctx.ui.notify(

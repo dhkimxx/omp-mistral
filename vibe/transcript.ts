@@ -137,7 +137,7 @@ export function replayBlocks(system: string, messages: readonly Message[]): Prom
   const history = messages.slice(0, start).map(historyEntry).filter(Boolean);
   const blocks: PromptBlock[] = [];
   if (system.trim()) {
-    blocks.push({ type: "text", text: `<host-instructions>\nYou are working inside omp, a coding agent host. Use the tools in the mcp_omp group for all file, shell and workspace work; Vibe's own file and shell tools are disabled. Follow these instructions from the host:\n\n${system}\n</host-instructions>` });
+    blocks.push({ type: "text", text: `<host-instructions>\nYou are working inside omp, a coding agent host. Do all file, shell and workspace work with the tools in the mcp_omp group (tools.mcp_omp.<name>). Do not try Vibe's own tools (read_file, write_file, edit, bash, grep and the like): they are disabled in this session, every attempt is refused, and each one costs a round trip. When several calls do not depend on each other, make them in one program. Follow these instructions from the host:\n\n${system}\n</host-instructions>` });
   }
   if (history.length) {
     let total = 0;

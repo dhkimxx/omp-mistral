@@ -31,6 +31,7 @@ class FakeAgent {
   readonly prompts: string[] = [];
   sessions = 0;
   spawned = 0;
+  closes = 0;
   mcpUrl = "";
   cancelled = false;
   #send: ((line: string) => void) | undefined;
@@ -48,7 +49,9 @@ class FakeAgent {
       write: line => void this.#receive(JSON.parse(line) as Json),
       onLine: listener => listeners.push(listener),
       onClose: () => undefined,
-      close: () => undefined,
+      close: () => {
+        this.closes++;
+      },
     };
   }
 
@@ -340,6 +343,35 @@ test("a request without session state uses a throwaway host", async () => {
 
 /** An environment with no Vibe catalog: the built-in model list. */
 const NO_CATALOG = { OMP_MISTRAL_VIBE_DIR: "/nonexistent/omp-mistral", VIBE_HOME: "/nonexistent/vibe" };
+
+test("a prewarmed vibe-acp is taken by the first host for the same directory", async () => {
+  const { agent, provider, run, state } = harness([async ({ sessionId, agent: a }) => {
+    a.update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi" } });
+    return { stopReason: "end_turn" };
+  }]);
+  await provider.prewarm(process.cwd());
+  await provider.prewarm(process.cwd());
+  assert.equal(agent.spawned, 1);
+  const message = await run([user("hi")]);
+  assert.equal(message.stopReason, "stop");
+  assert.equal(agent.spawned, 1);
+  for (const host of state.values()) host.close();
+  provider.close();
+});
+
+test("a prewarmed vibe-acp for another directory is not used, and stops with the provider", async () => {
+  const { agent, provider, run, state } = harness([async ({ sessionId, agent: a }) => {
+    a.update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi" } });
+    return { stopReason: "end_turn" };
+  }]);
+  await provider.prewarm("/somewhere/else");
+  const message = await run([user("hi")]);
+  assert.equal(message.stopReason, "stop");
+  assert.equal(agent.spawned, 2);
+  provider.close();
+  assert.equal(agent.closes, 1);
+  for (const host of state.values()) host.close();
+});
 
 test("thinking maps omp efforts to the nearest level the Vibe model offers", () => {
   const models = loadModels(NO_CATALOG);

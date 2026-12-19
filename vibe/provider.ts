@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { type AssistantMessageEventStream, type Context, createAssistantMessageEventStream, type Model, type SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import { ProviderHttpError } from "@oh-my-pi/pi-ai/error";
 import type { ProviderConfigInput } from "@oh-my-pi/pi-coding-agent";
-import { AcpRequestError } from "./acp.ts";
+import { AcpRequestError, type LineTransport, spawnTransport } from "./acp.ts";
 import { VIBE_API, VibeHost, type VibeHostOptions, type VibeLaunch } from "./host.ts";
 import { McpBridge } from "./mcp-bridge.ts";
 import { findVibeAcp, installDisabled, installVibe, prepareLaunch, type SetupNotifier, stateDir, userVibeHome } from "./setup.ts";
@@ -18,6 +18,8 @@ import { findVibeAcp, installDisabled, installVibe, prepareLaunch, type SetupNot
 export const VIBE_PROVIDER = "mistral-vibe";
 const SESSION_KEY = `${VIBE_PROVIDER}:`;
 const DEFAULT_MAX_TOKENS = 32_768;
+/** How long a prewarmed vibe-acp waits for its first prompt before it stops. */
+const SPARE_MS = 3 * 60_000;
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export interface VibeModel {
@@ -212,9 +214,17 @@ interface VibeProviderOptions {
   transport?: VibeHostOptions["transport"];
 }
 
+interface Spare {
+  transport: LineTransport;
+  cwd: string;
+  timer: NodeJS.Timeout;
+}
+
 export class VibeProvider {
   readonly #options: VibeProviderOptions;
   readonly #models: readonly VibeModel[];
+  #spare: Spare | undefined;
+  #prewarming = false;
   #binary: string | undefined;
   #installing: Promise<string | undefined> | undefined;
   #installFailed = false;
@@ -248,6 +258,44 @@ export class VibeProvider {
     return prepareLaunch(binary);
   }
 
+  /**
+   * Start vibe-acp before the first prompt, so its start-up (about 1.5 s) overlaps whatever the user does
+   * first. The next host for the same `cwd` takes it; unused, it stops after {@link SPARE_MS}.
+   */
+  async prewarm(cwd: string): Promise<void> {
+    if (this.#spare || this.#prewarming) return;
+    this.#prewarming = true;
+    try {
+      const launch = await (this.#options.launch ?? (() => this.#launch()))();
+      const transport = this.#options.transport ? this.#options.transport(launch, cwd) : spawnTransport(launch.binary, { cwd, env: launch.env });
+      const spare: Spare = { transport, cwd, timer: setTimeout(() => this.#dropSpare(spare), SPARE_MS) };
+      spare.timer.unref?.();
+      transport.onClose(() => {
+        clearTimeout(spare.timer);
+        if (this.#spare === spare) this.#spare = undefined;
+      });
+      this.#spare = spare;
+    } catch {
+      // Not installed or not launchable: the first prompt reports why.
+    } finally {
+      this.#prewarming = false;
+    }
+  }
+
+  #dropSpare(spare: Spare): void {
+    clearTimeout(spare.timer);
+    if (this.#spare === spare) this.#spare = undefined;
+    spare.transport.close();
+  }
+
+  #takeSpare(cwd: string): LineTransport | undefined {
+    const spare = this.#spare;
+    if (!spare || spare.cwd !== cwd) return undefined;
+    this.#spare = undefined;
+    clearTimeout(spare.timer);
+    return spare.transport;
+  }
+
   #bridgeFor(): Promise<McpBridge> {
     this.#bridge ??= McpBridge.start().catch(error => {
       this.#bridge = undefined;
@@ -263,6 +311,7 @@ export class VibeProvider {
       thinking: (modelId, options) => vibeThinking(this.#models, modelId, options),
       clientVersion: this.#options.clientVersion,
       ...(this.#options.transport ? { transport: this.#options.transport } : {}),
+      spare: cwd => this.#takeSpare(cwd),
       beforePrompt: () => checkBudget(this.#options.budget),
       mapError: withResetHint,
       ephemeral,
@@ -291,6 +340,7 @@ export class VibeProvider {
   }
 
   close(): void {
+    if (this.#spare) this.#dropSpare(this.#spare);
     void this.#bridge?.then(bridge => bridge.close(), () => undefined);
     this.#bridge = undefined;
   }

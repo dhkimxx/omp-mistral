@@ -47,6 +47,8 @@ export interface VibeHostOptions {
   clientVersion: string;
   /** Test seam: replaces spawning vibe-acp. */
   transport?(launch: VibeLaunch, cwd: string): LineTransport;
+  /** A vibe-acp started ahead of time for `cwd`, handed over once; undefined when there is none. */
+  spare?(cwd: string): LineTransport | undefined;
   idleMs?: number;
   /** A throwaway host for a request without session state: closes once it is idle. */
   ephemeral?: boolean;
@@ -318,8 +320,11 @@ export class VibeHost {
   }
 
   async #spawn(cwd: string): Promise<AcpConnection> {
-    const launch = await this.#options.launch();
-    const transport = this.#options.transport ? this.#options.transport(launch, cwd) : spawnTransport(launch.binary, { cwd, env: launch.env });
+    let transport = this.#options.spare?.(cwd);
+    if (!transport) {
+      const launch = await this.#options.launch();
+      transport = this.#options.transport ? this.#options.transport(launch, cwd) : spawnTransport(launch.binary, { cwd, env: launch.env });
+    }
     const connection = new AcpConnection(transport, {
       request: (method, params) => this.#onRequest(method, params),
       notification: (method, params) => this.#onNotification(method, params),

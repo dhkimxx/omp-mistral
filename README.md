@@ -76,7 +76,7 @@ You do one thing yourself: sign in to Vibe once by running `vibe` in a terminal,
 
 What to expect:
 
-- **Latency.** The first message of a session waits about 5 seconds for `vibe-acp` to start. Vibe also searches for the right tool before its first call, so a tool step takes longer than on `mistral/*`.
+- **Latency.** The first message of a session waits for `vibe-acp` to start, about 2.5 to 3.5 seconds on a short prompt. When omp starts on a `mistral-vibe/*` model, the plugin starts `vibe-acp` right away, which saves about 1 second of that wait (an unused one stops after 3 minutes). Vibe also searches for the right tool twice before the first tool call of a session, about a second each on a short prompt and more with omp's full system prompt, so the first tool step takes 10 seconds or more. After that, a turn answers in 1 to 2 seconds, as on `mistral/*`.
 - **Vibe's code mode.** Vibe calls tools from small TypeScript programs and sees what those programs return. When a program condenses a tool result, the model may not have seen all of it, so it can need to read a file again.
 
 ### Falling back to the API when Vibe runs out

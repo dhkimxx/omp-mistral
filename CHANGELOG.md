@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start `vibe-acp` when omp starts on a `mistral-vibe/*` model, so its start-up overlaps the time before the first prompt. Measured on a short prompt, the first turn drops from about 3.5 s to 2.3 to 3.1 s. An unused process stops after 3 minutes.
+- Tell Vibe in the host instructions not to try its own file and shell tools and to batch independent calls. Vibe refused its own `read` and `bash` before using omp's tools on most first tool turns, (3 of 4 measured turns mentioned a refusal, and 1 of the 4 ended without the right answer); after the change none of 4 mentioned a refusal and all 4 answered correctly. The first-turn time did not change measurably.
 - Check the Vibe budget before a prompt in runs without a UI (`omp -p`, RPC) too. It needed a UI session to learn the `mistral` key, so there the reserve margin never applied and omp moved to `mistral/*` only after Vibe itself refused.
 - Do not stop a `mistral-vibe` prompt at the reserve margin when the API allowance is spent as well (or the plan has none). The switch to `mistral/*` would only end in a `402`, so Vibe now runs until it refuses by itself.
 - Keep a `mistral-vibe` turn running when omp ends a side request. After every side turn (a subagent's completion probe, which omp runs from two minutes into each TUI subagent, `/btw` and the like) omp releases the side session on every provider state of the conversation, and the main session's Vibe host closed on that call too: the main turn failed with "Mistral Vibe turn is gone" and omp fell back to `mistral/*`. A host now closes only for its own session.
