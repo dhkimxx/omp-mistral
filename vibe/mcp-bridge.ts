@@ -20,7 +20,7 @@ export interface McpToolOutput {
   isError: boolean;
 }
 
-export interface McpRoute {
+interface McpRoute {
   tools(): readonly McpToolDefinition[];
   call(name: string, args: Record<string, unknown>): Promise<McpToolOutput>;
 }

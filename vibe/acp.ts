@@ -5,8 +5,8 @@
  */
 import { spawn } from "node:child_process";
 
-export type IncomingRequestHandler = (method: string, params: unknown) => Promise<unknown>;
-export type NotificationHandler = (method: string, params: unknown) => void;
+type IncomingRequestHandler = (method: string, params: unknown) => Promise<unknown>;
+type NotificationHandler = (method: string, params: unknown) => void;
 
 /** A line-oriented duplex channel: the vibe-acp process, or a test double. */
 export interface LineTransport {

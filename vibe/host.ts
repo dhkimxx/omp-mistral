@@ -96,7 +96,7 @@ function selectOption(options: unknown, wanted: string): unknown {
 }
 
 /** Vibe's ACP errors in the shapes omp's retry and fallback logic recognise. */
-export function vibeError(error: unknown): unknown {
+function vibeError(error: unknown): unknown {
   if (!(error instanceof AcpRequestError)) return error;
   const data = record(error.data);
   switch (error.code) {

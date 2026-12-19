@@ -8,7 +8,7 @@ import { Flag, is } from "@oh-my-pi/pi-ai/error";
 import type { LineTransport } from "./acp.ts";
 import { VIBE_API } from "./host.ts";
 import { McpBridge } from "./mcp-bridge.ts";
-import { checkBudget, modelInputs, VIBE_PROVIDER, VibeProvider, vibeThinking } from "./provider.ts";
+import { checkBudget, loadModels, modelInputs, VIBE_PROVIDER, VibeProvider, vibeThinking } from "./provider.ts";
 import { ledgerEntry, matchLedger, mcpTools, replayBlocks } from "./transcript.ts";
 
 type Json = Record<string, unknown>;
@@ -335,13 +335,17 @@ test("a request without session state uses a throwaway host", async () => {
   assert.equal(agent.spawned, 1);
 });
 
+/** An environment with no Vibe catalog: the built-in model list. */
+const NO_CATALOG = { OMP_MISTRAL_VIBE_DIR: "/nonexistent/omp-mistral", VIBE_HOME: "/nonexistent/vibe" };
+
 test("thinking maps omp efforts to the nearest level the Vibe model offers", () => {
-  assert.equal(vibeThinking("mistral-large-4-0", { reasoning: "medium" as never }), "medium");
-  assert.equal(vibeThinking("zai-glm-5-3", { reasoning: "medium" as never }), "low");
-  assert.equal(vibeThinking("zai-glm-5-3", { reasoning: "xhigh" as never }), "high");
-  assert.equal(vibeThinking("zai-glm-5-3", { reasoning: "max" as never }), "max");
-  assert.equal(vibeThinking("deepseek-v4-1-flash-1017", { disableReasoning: true }), "none");
-  assert.equal(vibeThinking("zai-glm-5-3", undefined), undefined);
+  const models = loadModels(NO_CATALOG);
+  assert.equal(vibeThinking(models, "mistral-large-4-0", { reasoning: "medium" as never }), "medium");
+  assert.equal(vibeThinking(models, "zai-glm-5-3", { reasoning: "medium" as never }), "low");
+  assert.equal(vibeThinking(models, "zai-glm-5-3", { reasoning: "xhigh" as never }), "high");
+  assert.equal(vibeThinking(models, "zai-glm-5-3", { reasoning: "max" as never }), "max");
+  assert.equal(vibeThinking(models, "deepseek-v4-1-flash-1017", { disableReasoning: true }), "none");
+  assert.equal(vibeThinking(models, "zai-glm-5-3", undefined), undefined);
 });
 
 test("models take their window, reasoning levels and vision from Vibe's own catalog, and fall back to the built-in list", async () => {
@@ -357,7 +361,7 @@ test("models take their window, reasoning levels and vision from Vibe's own cata
   });
   const catalog = (at: number, models: Json[]) => JSON.stringify({ hash: { stored_at_timestamp: at, payload: { models } } });
   try {
-    assert.deepEqual(modelInputs(env).map(model => [model.id, model.contextWindow]),
+    assert.deepEqual(modelInputs(loadModels(env)).map(model => [model.id, model.contextWindow]),
       [["mistral-large-4-0", 1_048_576], ["zai-glm-5-3", 1_048_576], ["zai-glm-5-3-flash", 1_048_576], ["deepseek-v4-1-flash-1017", 1_048_576]]);
 
     await fs.writeFile(path.join(userHome, "model_catalog_cache.json"), catalog(1, [row("stale")]));
@@ -371,27 +375,29 @@ test("models take their window, reasoning levels and vision from Vibe's own cata
       row("no-tools", { capabilities: { completion_chat: true, function_calling: false, vision: false } }),
       row("no-window", { max_context_length: null }),
     ]));
-    const models = modelInputs(env);
+    const offered = loadModels(env);
+    const models = modelInputs(offered);
     assert.deepEqual(models.map(model => [model.id, model.name, model.contextWindow, model.reasoning, model.input.join("+")]), [
       ["zai-glm-5-3-flash", "GLM 5.3 Flash (Vibe)", 1_048_576, true, "text+image"],
       ["mistral-medium-latest", "Mistral Medium 3.5 (Vibe)", 262_144, true, "text+image"],
       ["text-only", "text-only (Vibe)", 262_144, false, "text"],
     ]);
     assert.equal(models[0].maxTokens, 131_072);
-    assert.equal(models[1].maxTokens, 32_768);
+    assert.equal(models[1].maxTokens, 262_144);
+    // A catalog model the API does not list keeps a conservative default output limit.
+    assert.equal(models[2].maxTokens, 32_768);
     assert.deepEqual(models.map(model => model.cost), [
-      { input: 1.4, output: 4.4, cacheRead: 0.14, cacheWrite: 0 },
+      { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
       { input: 1.5, output: 7.5, cacheRead: 0.15, cacheWrite: 0 },
       { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ]);
-    assert.equal(vibeThinking("mistral-medium-latest", { disableReasoning: true }), "none");
-    assert.equal(vibeThinking("mistral-medium-latest", { reasoning: "low" as never }), "high");
-    assert.equal(vibeThinking("text-only", { reasoning: "high" as never }), undefined);
+    assert.equal(vibeThinking(offered, "mistral-medium-latest", { disableReasoning: true }), "none");
+    assert.equal(vibeThinking(offered, "mistral-medium-latest", { reasoning: "low" as never }), "high");
+    assert.equal(vibeThinking(offered, "text-only", { reasoning: "high" as never }), undefined);
 
     await fs.writeFile(path.join(root, "state", "home", "model_catalog_cache.json"), "not json");
-    assert.deepEqual(modelInputs(env).map(model => model.id), ["stale"]);
+    assert.deepEqual(loadModels(env).map(model => model.id), ["stale"]);
   } finally {
-    modelInputs({ OMP_MISTRAL_VIBE_DIR: path.join(root, "none"), VIBE_HOME: path.join(root, "none") });
     await fs.rm(root, { recursive: true, force: true });
   }
 });

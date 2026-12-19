@@ -20,7 +20,7 @@ const SESSION_KEY = `${VIBE_PROVIDER}:`;
 const DEFAULT_MAX_TOKENS = 32_768;
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-interface VibeModel {
+export interface VibeModel {
   id: string;
   name: string;
   /** Thinking levels the model offers in Vibe, least to most. */
@@ -34,15 +34,20 @@ interface VibeModel {
 }
 
 /** The models vibe-acp offers on a Vibe plan (its `model` session option); used until Vibe's own catalog has been read. */
-export const VIBE_MODELS: readonly VibeModel[] = [
+const VIBE_MODELS: readonly VibeModel[] = [
   { id: "mistral-large-4-0", name: "Mistral Large 4 (Vibe)", thinking: ["low", "medium", "high"], image: true, contextWindow: 1_048_576, maxTokens: 262_144 },
   { id: "zai-glm-5-3", name: "GLM 5.3 (Vibe)", thinking: ["low", "high", "max"], image: false, contextWindow: 1_048_576, maxTokens: 131_072 },
   { id: "zai-glm-5-3-flash", name: "GLM 5.3 Flash (Vibe)", thinking: ["low", "high", "max"], image: true, contextWindow: 1_048_576, maxTokens: 131_072 },
   { id: "deepseek-v4-1-flash-1017", name: "DeepSeek V4.1 Flash (Vibe)", thinking: ["low", "high", "max"], off: "none", image: true, contextWindow: 1_048_576, maxTokens: 128_000 },
 ];
 
-/** The roster `modelInputs` last registered; `vibeThinking` resolves levels against it. */
-let roster: readonly VibeModel[] = VIBE_MODELS;
+/** Output limits of the `mistral/*` API row of each model; a catalog model without an entry gets {@link DEFAULT_MAX_TOKENS}. */
+const MAX_OUTPUT: Readonly<Record<string, number>> = {
+  ...Object.fromEntries(VIBE_MODELS.map(model => [model.id, model.maxTokens])),
+  "mistral-medium-latest": 262_144,
+  "mistral-5-0-flash": 256_000,
+  "mistral-5-0-nano": 256_000,
+};
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -54,7 +59,7 @@ function record(value: unknown): Record<string, unknown> {
  * reasoning levels and vision support, so reading it keeps the list and its numbers equal to what
  * Vibe itself offers. Undefined when no usable catalog exists.
  */
-export function readVibeCatalog(env: NodeJS.ProcessEnv = process.env): VibeModel[] | undefined {
+function readVibeCatalog(env: NodeJS.ProcessEnv): VibeModel[] | undefined {
   let freshest: { at: number; models: unknown[] } | undefined;
   for (const home of [path.join(stateDir(env), "home"), userVibeHome(env)]) {
     let cache: Record<string, unknown>;
@@ -83,7 +88,6 @@ export function readVibeCatalog(env: NodeJS.ProcessEnv = process.env): VibeModel
     if (capabilities.completion_chat !== true || capabilities.function_calling !== true) continue;
     if (typeof window !== "number" || !Number.isFinite(window) || window <= 0) continue;
     const levels = Array.isArray(record(row.parameters).reasoning) ? record(row.parameters).reasoning as unknown[] : [];
-    const known = VIBE_MODELS.find(model => model.id === id);
     const label = typeof row.label === "string" && row.label.trim() ? row.label.trim().replace(/\s*\(Mistral Hosted\)$/i, "") : id;
     const off = levels.includes("none") ? "none" : undefined;
     models.push({
@@ -93,7 +97,7 @@ export function readVibeCatalog(env: NodeJS.ProcessEnv = process.env): VibeModel
       ...(off ? { off } : {}),
       image: capabilities.vision === true,
       contextWindow: Math.floor(window),
-      maxTokens: known?.maxTokens ?? Math.min(DEFAULT_MAX_TOKENS, Math.floor(window)),
+      maxTokens: MAX_OUTPUT[id] ?? Math.min(DEFAULT_MAX_TOKENS, Math.floor(window)),
     });
   }
   return models.length ? models : undefined;
@@ -102,25 +106,28 @@ export function readVibeCatalog(env: NodeJS.ProcessEnv = process.env): VibeModel
 /**
  * USD per million tokens of the `mistral/*` API row of the same model. Vibe bills a monthly allowance,
  * not tokens, so these are the equivalent API prices: they make omp's session cost and `/stats` mean
- * something, and they match what the model shows under `mistral/*`. GLM 5.3 and its Flash variant
- * both use the API's `glm-5-latest` price. A model without an entry stays unpriced.
+ * something, and they match what the model shows under `mistral/*`. A model without an entry stays unpriced.
  */
-const GLM_PRICE = { input: 1.4, output: 4.4, cacheRead: 0.14 };
 const PRICES: Readonly<Record<string, { input: number; output: number; cacheRead: number }>> = {
   "mistral-large-4-0": { input: 0.68, output: 2.09, cacheRead: 0.07 },
   "mistral-medium-latest": { input: 1.5, output: 7.5, cacheRead: 0.15 },
   "deepseek-v4-1-flash-1017": { input: 0.3, output: 1.2, cacheRead: 0.007 },
-  "zai-glm-5-3": GLM_PRICE,
-  "zai-glm-5-3-flash": GLM_PRICE,
+  "mistral-5-0-flash": { input: 0.21, output: 0.6, cacheRead: 0.025 },
+  "mistral-5-0-nano": { input: 0.105, output: 0.3, cacheRead: 0.0125 },
+  "zai-glm-5-3": { input: 1.4, output: 4.4, cacheRead: 0.14 },
+  "zai-glm-5-3-flash": { input: 0.15, output: 0.5, cacheRead: 0.03 },
 };
 const NO_PRICE = { input: 0, output: 0, cacheRead: 0 };
 
 type ModelInput = NonNullable<ProviderConfigInput["models"]>[number];
 
-/** The models to register, from Vibe's own catalog when it has been written, else the built-in list. */
-export function modelInputs(env: NodeJS.ProcessEnv = process.env): ModelInput[] {
-  roster = readVibeCatalog(env) ?? VIBE_MODELS;
-  return roster.map(model => ({
+/** The models to offer: Vibe's own catalog when it has been written, else the built-in list. */
+export function loadModels(env: NodeJS.ProcessEnv = process.env): readonly VibeModel[] {
+  return readVibeCatalog(env) ?? VIBE_MODELS;
+}
+
+export function modelInputs(models: readonly VibeModel[]): ModelInput[] {
+  return models.map(model => ({
     id: model.id,
     name: model.name,
     api: VIBE_API,
@@ -135,8 +142,8 @@ export function modelInputs(env: NodeJS.ProcessEnv = process.env): ModelInput[] 
 }
 
 /** The Vibe thinking value nearest to omp's effort; undefined keeps Vibe's default. */
-export function vibeThinking(modelId: string, options: Pick<SimpleStreamOptions, "reasoning" | "disableReasoning"> | undefined): string | undefined {
-  const model = roster.find(candidate => candidate.id === modelId);
+export function vibeThinking(models: readonly VibeModel[], modelId: string, options: Pick<SimpleStreamOptions, "reasoning" | "disableReasoning"> | undefined): string | undefined {
+  const model = models.find(candidate => candidate.id === modelId);
   if (!model) return undefined;
   if (options?.disableReasoning) return model.off ?? model.thinking[0];
   const wanted = options?.reasoning as string | undefined;
@@ -165,7 +172,7 @@ export interface VibeBudget {
 }
 
 /** A usage-limit error omp's fallback recognises; the hint suppresses Vibe until the reset. */
-export function exhaustedError(message: string, resetsAt: number | undefined, now = Date.now()): ProviderHttpError {
+function exhaustedError(message: string, resetsAt: number | undefined, now = Date.now()): ProviderHttpError {
   const hint = resetsAt !== undefined && resetsAt > now ? ` retry-after-ms=${Math.ceil(resetsAt - now)}` : "";
   return new ProviderHttpError(`${message}${hint}`, 429);
 }
@@ -192,8 +199,10 @@ function withResetHint(error: unknown): unknown {
   return exhaustedError(`Mistral Vibe usage limit reached. ${error.message}`, Number.isFinite(reset) ? reset : undefined);
 }
 
-export interface VibeProviderOptions {
+interface VibeProviderOptions {
   notify: SetupNotifier;
+  /** The models offered (see {@link loadModels}); thinking levels resolve against them. */
+  models?: readonly VibeModel[];
   budget?: VibeBudget;
   clientVersion: string;
   /** Test seams. */
@@ -203,6 +212,7 @@ export interface VibeProviderOptions {
 
 export class VibeProvider {
   readonly #options: VibeProviderOptions;
+  readonly #models: readonly VibeModel[];
   #binary: string | undefined;
   #installing: Promise<string | undefined> | undefined;
   #installFailed = false;
@@ -210,6 +220,7 @@ export class VibeProvider {
 
   constructor(options: VibeProviderOptions) {
     this.#options = options;
+    this.#models = options.models ?? VIBE_MODELS;
   }
 
   /** Find vibe-acp, installing it once in the background when it is missing. */
@@ -247,7 +258,7 @@ export class VibeProvider {
     return new VibeHost({
       launch: this.#options.launch ?? (() => this.#launch()),
       bridge: () => this.#bridgeFor(),
-      thinking: vibeThinking,
+      thinking: (modelId, options) => vibeThinking(this.#models, modelId, options),
       clientVersion: this.#options.clientVersion,
       ...(this.#options.transport ? { transport: this.#options.transport } : {}),
       beforePrompt: () => checkBudget(this.#options.budget),

@@ -6,7 +6,7 @@
 - Stop parallel `mistral-vibe` launches from failing with `ENOENT … rename 'config.toml.<pid>.tmp'`. Every launch rewrote the managed `config.toml`, because Vibe stores it in its own layout (one array item per line), and launches in one omp process shared one temp file. The settings are now compared by value, so Vibe's layout and its own `active_model` lines stay, and each write uses its own temp file.
 - Show the Vibe and the API budget in one `Mistral` entry of `omp usage` and `/usage`. `mistral-vibe` no longer has a usage report of its own, and the `mistral` report no longer hides the Vibe budget. With `retry.usageAwareFallback` on, set `MISTRAL_USAGE_POOLS=api` to keep a spent Vibe budget from marking the `mistral` credential depleted.
 - Give `mistral-vibe` models the context window of the model itself (1M for the built-in four, as on the `mistral/*` rows) instead of a fixed 400k, and matching output limits. When Vibe has written its model catalog, the list, context windows, thinking levels and image support come from it, so models and numbers follow your plan.
-- Price `mistral-vibe` models at the API price of the same model instead of free, and compute each step's cost from Vibe's token counts, so the model list, session cost and `/stats` show an equivalent API cost. GLM 5.3 Flash uses the `glm-5-latest` price.
+- Price `mistral-vibe` models at the API price of the same model instead of free, and compute each step's cost from Vibe's token counts, so the model list, session cost and `/stats` show an equivalent API cost. The prices of Mistral 5 Flash, Mistral 5 Nano and GLM 5.3 Flash are those of their own API rows.
 
 ## 0.3.0
 

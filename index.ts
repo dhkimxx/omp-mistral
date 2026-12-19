@@ -3,12 +3,13 @@ import { ProviderHttpError } from "@oh-my-pi/pi-ai/error";
 import { clearInterval, setInterval } from "node:timers";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { VIBE_API } from "./vibe/host.ts";
-import { modelInputs, VIBE_PROVIDER, type VibeBudget, VibeProvider } from "./vibe/provider.ts";
+import pkg from "./package.json" with { type: "json" };
+import { loadModels, modelInputs, VIBE_PROVIDER, type VibeBudget, VibeProvider } from "./vibe/provider.ts";
 import { once } from "./vibe/setup.ts";
 
 const ORIGIN = "https://api.mistral.ai";
 const PROVIDER = "mistral";
-const CLIENT_VERSION = "0.3.0";
+const CLIENT_VERSION = pkg.version;
 /** Both budgets of the account, Vibe first. Since 2026-12-01 a key used by omp bills the API budget. */
 const POOLS = ["vibe", "api"] as const;
 type Pool = (typeof POOLS)[number];
@@ -346,12 +347,14 @@ export default function mistralUsage(pi: ExtensionAPI): void {
 
   let vibe: VibeProvider | undefined;
   if (vibeOn) {
+    const models = loadModels();
     void installFallbackChains();
     vibe = new VibeProvider({
       notify: (message, type) => {
         if (latest?.hasUI) latest.ui.notify(message, type);
       },
       budget,
+      models,
       clientVersion: CLIENT_VERSION,
     });
     const provider = vibe;
@@ -362,7 +365,7 @@ export default function mistralUsage(pi: ExtensionAPI): void {
       apiKey: "OMP_MISTRAL_VIBE_PLACEHOLDER_KEY",
       api: VIBE_API,
       streamSimple: (model, context, options) => provider.streamSimple(model, context, options),
-      models: modelInputs(),
+      models: modelInputs(models),
     });
   }
 

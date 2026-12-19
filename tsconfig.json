@@ -5,6 +5,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "verbatimModuleSyntax": true,
     "strict": true,
     "exactOptionalPropertyTypes": true,
@@ -14,5 +15,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["index.ts", "index.test.ts", "vibe/*.ts"]
+  "include": ["index.ts", "index.test.ts", "package.json", "vibe/*.ts"]
 }

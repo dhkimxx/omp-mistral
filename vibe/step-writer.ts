@@ -5,7 +5,7 @@
 import type { AssistantMessage, AssistantMessageEventStream, Model, ToolCall } from "@oh-my-pi/pi-ai";
 import type { FinalizeResult } from "@oh-my-pi/pi-ai/error";
 
-export interface StepUsage {
+interface StepUsage {
   input: number;
   cacheRead: number;
   output: number;
