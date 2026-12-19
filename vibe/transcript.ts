@@ -4,7 +4,7 @@
  * replay a transcript into a fresh session.
  */
 import { createHash } from "node:crypto";
-import type { DeveloperMessage, ImageContent, Message, TextContent, Tool, ToolResultMessage, UserMessage } from "@oh-my-pi/pi-ai";
+import type { DeveloperMessage, Message, Tool, ToolResultMessage, UserContentBlock, UserMessage } from "@oh-my-pi/pi-ai";
 import type { McpContent, McpToolDefinition, McpToolOutput } from "./mcp-bridge.ts";
 
 /** ACP prompt content: the subset Vibe advertises (text and images). */
@@ -56,9 +56,32 @@ function hash(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function parts(content: string | (TextContent | ImageContent)[]): unknown[] {
+function parts(content: string | UserContentBlock[]): unknown[] {
   if (typeof content === "string") return [{ text: content }];
-  return content.map(part => part.type === "text" ? { text: part.text } : { image: hash(part.data) });
+  return content.map(part => {
+    switch (part.type) {
+      case "text":
+        return { text: part.text };
+      case "image":
+        return { image: hash(part.data) };
+      case "audio":
+        return { audio: hash(part.data) };
+      case "video":
+        return { video: part.videoId };
+    }
+  });
+}
+
+/** Vibe takes text and images. Audio and video parts become a note, so the model knows the user sent one. */
+function promptBlock(part: UserContentBlock): PromptBlock {
+  switch (part.type) {
+    case "text":
+      return { type: "text", text: part.text };
+    case "image":
+      return { type: "image", data: part.data, mimeType: part.mimeType };
+    default:
+      return { type: "text", text: `[${part.type} omitted]` };
+  }
 }
 
 /** Model-visible identity of a message; timestamps, usage, thinking and presentation fields are ignored. */
@@ -90,17 +113,15 @@ export function matchLedger(messages: readonly Message[], ledger: readonly Ledge
   return messages.slice(ledger.length);
 }
 
-function text(content: string | (TextContent | ImageContent)[]): string {
+function text(content: string | UserContentBlock[]): string {
   if (typeof content === "string") return content;
-  return content.map(part => part.type === "text" ? part.text : "[image omitted]").join("\n");
+  return content.map(part => part.type === "text" ? part.text : `[${part.type} omitted]`).join("\n");
 }
 
 /** New user-side input as prompt blocks; developer notes are labelled so they read as host context. */
 export function inputBlocks(message: InputMessage): PromptBlock[] {
   const content = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
-  const blocks: PromptBlock[] = content.map(part => part.type === "text"
-    ? { type: "text", text: part.text }
-    : { type: "image", data: part.data, mimeType: part.mimeType });
+  const blocks = content.map(promptBlock);
   if (message.role === "developer") {
     return [{ type: "text", text: "<host-note>" }, ...blocks, { type: "text", text: "</host-note>" }];
   }
@@ -158,9 +179,7 @@ export function replayBlocks(system: string, messages: readonly Message[]): Prom
 
 /** omp's tool result as the MCP response Vibe receives; input omp queued meanwhile rides along as a note. */
 export function toolResultOutput(result: ToolResultMessage, steer: readonly InputMessage[] = []): McpToolOutput {
-  const content: McpContent[] = result.content.map(part => part.type === "text"
-    ? { type: "text", text: part.text }
-    : { type: "image", data: part.data, mimeType: part.mimeType });
+  const content: McpContent[] = result.content.map(promptBlock);
   if (!content.length) content.push({ type: "text", text: result.isError ? "Tool failed without output." : "(no output)" });
   if (steer.length) {
     content.push({ type: "text", text: `<user-message-while-tool-ran>\n${steer.map(message => text(message.content)).join("\n\n")}\n</user-message-while-tool-ran>` });

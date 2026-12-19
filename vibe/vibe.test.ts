@@ -9,7 +9,7 @@ import type { LineTransport } from "./acp.ts";
 import { VIBE_API } from "./host.ts";
 import { McpBridge } from "./mcp-bridge.ts";
 import { checkBudget, loadModels, modelInputs, VIBE_PROVIDER, VibeProvider, vibeThinking } from "./provider.ts";
-import { ledgerEntry, matchLedger, mcpTools, replayBlocks } from "./transcript.ts";
+import { inputBlocks, ledgerEntry, matchLedger, mcpTools, replayBlocks } from "./transcript.ts";
 
 type Json = Record<string, unknown>;
 
@@ -343,6 +343,29 @@ test("a request without session state uses a throwaway host", async () => {
 
 /** An environment with no Vibe catalog: the built-in model list. */
 const NO_CATALOG = { OMP_MISTRAL_VIBE_DIR: "/nonexistent/omp-mistral", VIBE_HOME: "/nonexistent/vibe" };
+
+test("audio and video parts reach Vibe as a note, never as an image", () => {
+  const blocks = inputBlocks({
+    role: "user",
+    content: [
+      { type: "text", text: "look" },
+      { type: "audio", data: "AAAA", mimeType: "audio/wav" },
+      { type: "video", videoId: "v1", sourcePath: "/tmp/v.mp4", mimeType: "video/mp4" },
+      { type: "image", data: "QQ==", mimeType: "image/png" },
+    ],
+    timestamp: 1,
+  });
+  assert.deepEqual(blocks, [
+    { type: "text", text: "look" },
+    { type: "text", text: "[audio omitted]" },
+    { type: "text", text: "[video omitted]" },
+    { type: "image", data: "QQ==", mimeType: "image/png" },
+  ]);
+  assert.notDeepEqual(
+    ledgerEntry({ role: "user", content: [{ type: "audio", data: "AAAA", mimeType: "audio/wav" }], timestamp: 1 }),
+    ledgerEntry({ role: "user", content: [{ type: "audio", data: "BBBB", mimeType: "audio/wav" }], timestamp: 1 }),
+  );
+});
 
 test("a prewarmed vibe-acp is taken by the first host for the same directory", async () => {
   const { agent, provider, run, state } = harness([async ({ sessionId, agent: a }) => {
