@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Send audio and video parts of a message to Vibe as a short note instead of reading them as images. omp 19.8 added these content blocks; the plugin assumed every non-text part was an image and would have sent an audio block to Vibe as one.
 - Develop against omp 19.8.4 types.
